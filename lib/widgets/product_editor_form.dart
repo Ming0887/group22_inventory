@@ -57,7 +57,9 @@ class _ProductEditorFormState extends State<ProductEditorForm> {
     try {
       final result = await _picker.retrieveLostData();
       if (!mounted || result.isEmpty) return;
-      final file = result.files?.isNotEmpty == true ? result.files!.first : null;
+      final file = result.files?.isNotEmpty == true
+          ? result.files!.first
+          : null;
       if (file != null) setState(() => _photo = file.path);
     } catch (_) {
       // No pending Android image picker result; the form is still usable.
@@ -80,7 +82,11 @@ class _ProductEditorFormState extends State<ProductEditorForm> {
     _quantity.clear();
     _minStock.clear();
     _notes.clear();
-    setState(() { _category = 'Food'; _expiry = null; _photo = ''; });
+    setState(() {
+      _category = 'Food';
+      _expiry = null;
+      _photo = '';
+    });
   }
 
   Future<void> _pickImage(ImageSource source) async {
@@ -93,16 +99,18 @@ class _ProductEditorFormState extends State<ProductEditorForm> {
       if (!mounted || image == null) return;
       final bytes = await File(image.path).length();
       if (bytes > 10 * 1024 * 1024) {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Image must be smaller than 10 MB')),
-        );
+        if (mounted)
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Image must be smaller than 10 MB')),
+          );
         return;
       }
       setState(() => _photo = image.path);
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Unable to open camera/gallery: $e')),
-      );
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Unable to open camera/gallery: $e')),
+        );
     }
   }
 
@@ -110,30 +118,60 @@ class _ProductEditorFormState extends State<ProductEditorForm> {
     await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
-      builder: (sheetContext) => SafeArea(child: Padding(
-        padding: const EdgeInsets.fromLTRB(15, 5, 15, 25),
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Padding(padding: EdgeInsets.all(12), child: Text('Add product photo', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18))),
-          ListTile(
-            leading: const Icon(Icons.photo_camera_rounded, color: AppColors.primary),
-            title: const Text('Take a photo'),
-            subtitle: const Text('Open device camera'),
-            onTap: () { Navigator.pop(sheetContext); _pickImage(ImageSource.camera); },
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(15, 5, 15, 25),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Padding(
+                padding: EdgeInsets.all(12),
+                child: Text(
+                  'Add product photo',
+                  style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(
+                  Icons.photo_camera_rounded,
+                  color: AppColors.primary,
+                ),
+                title: const Text('Take a photo'),
+                subtitle: const Text('Open device camera'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _pickImage(ImageSource.camera);
+                },
+              ),
+              ListTile(
+                leading: const Icon(
+                  Icons.photo_library_rounded,
+                  color: AppColors.primary,
+                ),
+                title: const Text('Choose from gallery'),
+                subtitle: const Text('Select an existing picture'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _pickImage(ImageSource.gallery);
+                },
+              ),
+              if (_photo.isNotEmpty)
+                ListTile(
+                  leading: const Icon(
+                    Icons.delete_outline_rounded,
+                    color: AppColors.red,
+                  ),
+                  title: const Text('Remove current photo'),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    setState(() => _photo = '');
+                  },
+                ),
+            ],
           ),
-          ListTile(
-            leading: const Icon(Icons.photo_library_rounded, color: AppColors.primary),
-            title: const Text('Choose from gallery'),
-            subtitle: const Text('Select an existing picture'),
-            onTap: () { Navigator.pop(sheetContext); _pickImage(ImageSource.gallery); },
-          ),
-          if (_photo.isNotEmpty)
-            ListTile(
-              leading: const Icon(Icons.delete_outline_rounded, color: AppColors.red),
-              title: const Text('Remove current photo'),
-              onTap: () { Navigator.pop(sheetContext); setState(() => _photo = ''); },
-            ),
-        ]),
-      )),
+        ),
+      ),
     );
   }
 
@@ -159,20 +197,28 @@ class _ProductEditorFormState extends State<ProductEditorForm> {
     }
     setState(() => _saving = true);
     try {
-      await widget.onSave(Product(
-        id: widget.initial?.id,
-        name: _name.text.trim(),
-        sku: _sku.text.trim(),
-        category: _category,
-        quantity: int.parse(_quantity.text),
-        minStock: int.parse(_minStock.text),
-        expiryDate: _expiry!,
-        imagePath: _photo,
-        notes: _notes.text.trim(),
-      ));
+      await widget.onSave(
+        Product(
+          id: widget.initial?.id,
+          name: _name.text.trim(),
+          sku: _sku.text.trim(),
+          category: _category,
+          quantity: int.parse(_quantity.text),
+          minStock: int.parse(_minStock.text),
+          expiryDate: _expiry!,
+          imagePath: _photo,
+          notes: _notes.text.trim(),
+        ),
+      );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(widget.initial == null ? 'Product saved on this device' : 'Product updated successfully')),
+        SnackBar(
+          content: Text(
+            widget.initial == null
+                ? 'Product saved on this device'
+                : 'Product updated successfully',
+          ),
+        ),
       );
       if (widget.closeAfterSave) {
         Navigator.pop(context);
@@ -180,9 +226,10 @@ class _ProductEditorFormState extends State<ProductEditorForm> {
         _reset();
       }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not save product: $e')),
-      );
+      if (mounted)
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Could not save product: $e')));
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -192,127 +239,289 @@ class _ProductEditorFormState extends State<ProductEditorForm> {
   Widget build(BuildContext context) {
     return Form(
       key: _key,
-      child: ListView(padding: const EdgeInsets.fromLTRB(20, 12, 20, 30), children: [
-        PageIntro(
-          eyebrow: widget.initial == null ? 'SMART DATA SUBMISSION' : 'UPDATE YOUR CATALOG',
-          title: widget.initial == null ? 'Add a product' : 'Edit product',
-          subtitle: 'Capture a photo, fill in the details, then save securely on this device.',
-        ),
-        const SizedBox(height: 20),
-        InkWell(
-          onTap: _saving ? null : _choosePhoto,
-          borderRadius: BorderRadius.circular(23),
-          child: Container(
-            height: 184,
-            clipBehavior: Clip.antiAlias,
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(colors: [Color(0xFFE2F5E9), Color(0xFFF7F7E7)]),
-              borderRadius: BorderRadius.circular(23),
-              border: Border.all(color: const Color(0xFFD6EBDD)),
-            ),
-            child: Stack(children: [
-              if (_photo.isNotEmpty)
-                Positioned.fill(child: Image.file(
-                  File(_photo), fit: BoxFit.cover,
-                  errorBuilder: (_, error, stack) => const Center(child: Icon(Icons.broken_image_outlined, size: 52, color: AppColors.grey)),
-                ))
-              else
-                const Center(child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  ToneIcon(icon: Icons.add_a_photo_rounded, color: AppColors.primary, size: 65),
-                  SizedBox(height: 10),
-                  Text('Add product image', style: TextStyle(fontSize: 15, color: AppColors.ink, fontWeight: FontWeight.w900)),
-                  SizedBox(height: 4),
-                  Text('Camera or Gallery • max 10 MB', style: TextStyle(fontSize: 11, color: AppColors.grey)),
-                ])),
-              if (_photo.isNotEmpty)
-                Positioned(right: 12, bottom: 12, child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                  decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(25)),
-                  child: const Row(children: [
-                    Icon(Icons.edit_rounded, size: 15, color: AppColors.primary),
-                    SizedBox(width: 6), Text('Change photo', style: TextStyle(color: AppColors.ink, fontWeight: FontWeight.bold, fontSize: 11)),
-                  ]),
-                )),
-            ]),
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 30),
+        children: [
+          PageIntro(
+            eyebrow: widget.initial == null
+                ? 'SMART DATA SUBMISSION'
+                : 'UPDATE YOUR CATALOG',
+            title: widget.initial == null ? 'Add a product' : 'Edit product',
+            subtitle:
+                'Capture a photo, fill in the details, then save securely on this device.',
           ),
-        ),
-        const SizedBox(height: 22),
-        const SectionHeading(title: 'Product information'),
-        const SizedBox(height: 12),
-        TextFormField(
-          controller: _name,
-          maxLength: 80,
-          decoration: const InputDecoration(labelText: 'Product name *', prefixIcon: Icon(Icons.sell_rounded)),
-          validator: (value) => (value == null || value.trim().length < 2) ? 'Enter at least 2 characters' : null,
-        ),
-        const SizedBox(height: 5),
-        TextFormField(
-          controller: _sku,
-          maxLength: 35,
-          decoration: const InputDecoration(labelText: 'SKU / barcode (optional)', prefixIcon: Icon(Icons.qr_code_rounded)),
-        ),
-        const SizedBox(height: 5),
-        DropdownButtonFormField<String>(
-          value: _category,
-          decoration: const InputDecoration(labelText: 'Category *', prefixIcon: Icon(Icons.category_rounded)),
-          items: const ['Food', 'Dairy', 'Drinks', 'Others']
-              .map((item) => DropdownMenuItem<String>(value: item, child: Text(item))).toList(),
-          onChanged: _saving ? null : (value) { if (value != null) setState(() => _category = value); },
-        ),
-        const SizedBox(height: 25),
-        const SectionHeading(title: 'Stock levels'),
-        const SizedBox(height: 12),
-        Row(children: [
-          Expanded(child: TextFormField(
-            controller: _quantity,
-            keyboardType: TextInputType.number,
-            decoration: const InputDecoration(labelText: 'Quantity *', prefixIcon: Icon(Icons.numbers_rounded)),
-            validator: (value) { final n = int.tryParse(value?.trim() ?? ''); return n == null || n < 0 ? 'Enter 0 or more' : null; },
-          )),
-          const SizedBox(width: 12),
-          Expanded(child: TextFormField(
-            controller: _minStock,
-            keyboardType: TextInputType.number,
-            decoration: const InputDecoration(labelText: 'Min. stock *'),
-            validator: (value) { final n = int.tryParse(value?.trim() ?? ''); return n == null || n < 0 ? 'Enter 0 or more' : null; },
-          )),
-        ]),
-        const SizedBox(height: 25),
-        const SectionHeading(title: 'Freshness tracking'),
-        const SizedBox(height: 12),
-        InkWell(
-          onTap: _saving ? null : _pickDate,
-          borderRadius: BorderRadius.circular(18),
-          child: Panel(child: Row(children: [
-            const ToneIcon(icon: Icons.event_rounded, color: AppColors.primary),
-            const SizedBox(width: 12),
-            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('Expiration date *', style: TextStyle(fontSize: 11, color: AppColors.grey)),
-              const SizedBox(height: 5),
-              Text(_expiry == null ? 'Choose an expiry date' : formatDate(_expiry!),
-                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
-            ])),
-            const Icon(Icons.chevron_right_rounded, color: AppColors.primary),
-          ])),
-        ),
-        const SizedBox(height: 25),
-        const SectionHeading(title: 'Extra notes'),
-        const SizedBox(height: 12),
-        TextFormField(
-          controller: _notes,
-          maxLines: 3,
-          maxLength: 350,
-          decoration: const InputDecoration(hintText: 'Storage location, batch details, or anything helpful...', alignLabelWithHint: true),
-        ),
-        const SizedBox(height: 18),
-        SizedBox(width: double.infinity, child: ElevatedButton.icon(
-          onPressed: _saving ? null : _submit,
-          icon: _saving ? const SizedBox(height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.check_circle_outline_rounded),
-          label: Text(_saving ? 'Saving...' : widget.initial == null ? 'Save product' : 'Update product'),
-        )),
-        if (widget.initial == null)
-          Center(child: TextButton(onPressed: _saving ? null : _reset, child: const Text('Clear form'))),
-      ]),
+          const SizedBox(height: 20),
+          InkWell(
+            onTap: _saving ? null : _choosePhoto,
+            borderRadius: BorderRadius.circular(23),
+            child: Container(
+              height: 184,
+              clipBehavior: Clip.antiAlias,
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFFE2F5E9), Color(0xFFF7F7E7)],
+                ),
+                borderRadius: BorderRadius.circular(23),
+                border: Border.all(color: const Color(0xFFD6EBDD)),
+              ),
+              child: Stack(
+                children: [
+                  if (_photo.isNotEmpty)
+                    Positioned.fill(
+                      child:
+                          _photo.startsWith('http://') ||
+                              _photo.startsWith('https://')
+                          ? Image.network(
+                              _photo,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, error, stack) => const Center(
+                                child: Icon(
+                                  Icons.broken_image_outlined,
+                                  size: 52,
+                                  color: AppColors.grey,
+                                ),
+                              ),
+                            )
+                          : Image.file(
+                              File(_photo),
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, error, stack) => const Center(
+                                child: Icon(
+                                  Icons.broken_image_outlined,
+                                  size: 52,
+                                  color: AppColors.grey,
+                                ),
+                              ),
+                            ),
+                    )
+                  else
+                    const Center(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          ToneIcon(
+                            icon: Icons.add_a_photo_rounded,
+                            color: AppColors.primary,
+                            size: 65,
+                          ),
+                          SizedBox(height: 10),
+                          Text(
+                            'Add product image',
+                            style: TextStyle(
+                              fontSize: 15,
+                              color: AppColors.ink,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                          SizedBox(height: 4),
+                          Text(
+                            'Camera or Gallery • max 10 MB',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: AppColors.grey,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (_photo.isNotEmpty)
+                    Positioned(
+                      right: 12,
+                      bottom: 12,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 9,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(25),
+                        ),
+                        child: const Row(
+                          children: [
+                            Icon(
+                              Icons.edit_rounded,
+                              size: 15,
+                              color: AppColors.primary,
+                            ),
+                            SizedBox(width: 6),
+                            Text(
+                              'Change photo',
+                              style: TextStyle(
+                                color: AppColors.ink,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 22),
+          const SectionHeading(title: 'Product information'),
+          const SizedBox(height: 12),
+          TextFormField(
+            controller: _name,
+            maxLength: 80,
+            decoration: const InputDecoration(
+              labelText: 'Product name *',
+              prefixIcon: Icon(Icons.sell_rounded),
+            ),
+            validator: (value) => (value == null || value.trim().length < 2)
+                ? 'Enter at least 2 characters'
+                : null,
+          ),
+          const SizedBox(height: 5),
+          TextFormField(
+            controller: _sku,
+            maxLength: 35,
+            decoration: const InputDecoration(
+              labelText: 'SKU / barcode (optional)',
+              prefixIcon: Icon(Icons.qr_code_rounded),
+            ),
+          ),
+          const SizedBox(height: 5),
+          DropdownButtonFormField<String>(
+            value: _category,
+            decoration: const InputDecoration(
+              labelText: 'Category *',
+              prefixIcon: Icon(Icons.category_rounded),
+            ),
+            items: const ['Food', 'Dairy', 'Drinks', 'Others']
+                .map(
+                  (item) =>
+                      DropdownMenuItem<String>(value: item, child: Text(item)),
+                )
+                .toList(),
+            onChanged: _saving
+                ? null
+                : (value) {
+                    if (value != null) setState(() => _category = value);
+                  },
+          ),
+          const SizedBox(height: 25),
+          const SectionHeading(title: 'Stock levels'),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: TextFormField(
+                  controller: _quantity,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Quantity *',
+                    prefixIcon: Icon(Icons.numbers_rounded),
+                  ),
+                  validator: (value) {
+                    final n = int.tryParse(value?.trim() ?? '');
+                    return n == null || n < 0 ? 'Enter 0 or more' : null;
+                  },
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: TextFormField(
+                  controller: _minStock,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'Min. stock *'),
+                  validator: (value) {
+                    final n = int.tryParse(value?.trim() ?? '');
+                    return n == null || n < 0 ? 'Enter 0 or more' : null;
+                  },
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 25),
+          const SectionHeading(title: 'Freshness tracking'),
+          const SizedBox(height: 12),
+          InkWell(
+            onTap: _saving ? null : _pickDate,
+            borderRadius: BorderRadius.circular(18),
+            child: Panel(
+              child: Row(
+                children: [
+                  const ToneIcon(
+                    icon: Icons.event_rounded,
+                    color: AppColors.primary,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Expiration date *',
+                          style: TextStyle(fontSize: 11, color: AppColors.grey),
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          _expiry == null
+                              ? 'Choose an expiry date'
+                              : formatDate(_expiry!),
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(
+                    Icons.chevron_right_rounded,
+                    color: AppColors.primary,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 25),
+          const SectionHeading(title: 'Extra notes'),
+          const SizedBox(height: 12),
+          TextFormField(
+            controller: _notes,
+            maxLines: 3,
+            maxLength: 350,
+            decoration: const InputDecoration(
+              hintText:
+                  'Storage location, batch details, or anything helpful...',
+              alignLabelWithHint: true,
+            ),
+          ),
+          const SizedBox(height: 18),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              onPressed: _saving ? null : _submit,
+              icon: _saving
+                  ? const SizedBox(
+                      height: 18,
+                      width: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.check_circle_outline_rounded),
+              label: Text(
+                _saving
+                    ? 'Saving...'
+                    : widget.initial == null
+                    ? 'Save product'
+                    : 'Update product',
+              ),
+            ),
+          ),
+          if (widget.initial == null)
+            Center(
+              child: TextButton(
+                onPressed: _saving ? null : _reset,
+                child: const Text('Clear form'),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

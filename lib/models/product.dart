@@ -53,6 +53,9 @@ class Product {
     return 'In Stock';
   }
 
+  bool get hasRemoteImage =>
+      imagePath.startsWith('https://') || imagePath.startsWith('http://');
+
   Map<String, Object?> toMap() => {
     'name': name,
     'category': category,
@@ -61,6 +64,20 @@ class Product {
     'min_stock': minStock,
     'expiry_date': expiryDate.toIso8601String(),
     'image_path': imagePath,
+    'notes': notes,
+  };
+
+  /// Wire representation for a conventional JSON inventory API.  SQLite uses
+  /// snake_case column names, while the API deliberately receives field names
+  /// that are independent of the device database implementation.
+  Map<String, Object?> toApiMap() => {
+    'name': name,
+    'category': category,
+    'sku': sku,
+    'quantity': quantity,
+    'minStock': minStock,
+    'expiryDate': expiryDate.toIso8601String(),
+    'imagePath': imagePath,
     'notes': notes,
   };
 

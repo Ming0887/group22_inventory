@@ -7,9 +7,11 @@
     <!-- GPS Location Permissions -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- Android 13+ asks at runtime before showing expiry/stock alerts. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
-        android:label="SmartStock"
+        android:label="Smart Inventory &amp; Expiration Tracker"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
 

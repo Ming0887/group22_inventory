@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import '../lib/models/product.dart';
+import 'package:smartstock/models/product.dart';
 
 void main() {
   test('product map round trip preserves image path and SKU', () {

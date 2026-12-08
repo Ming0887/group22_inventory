@@ -1,0 +1,243 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:http/http.dart' as http;
+import 'package:supabase_flutter/supabase_flutter.dart';
+import '../config/app_config.dart';
+import '../models/product.dart';
+
+/// REST adapter used when API_BASE_URL is supplied. The SQLite database remains
+/// the offline cache and is rendered immediately while a refresh is in flight.
+class InventoryApiService {
+  final http.Client _client;
+  final Uri? _baseUrl;
+  final bool? _useSupabaseOverride;
+
+  InventoryApiService({http.Client? client, Uri? baseUrl, bool? useSupabase})
+    : _client = client ?? http.Client(),
+      _baseUrl = baseUrl,
+      _useSupabaseOverride = useSupabase;
+
+  bool get _usesSupabase => _useSupabaseOverride ?? AppConfig.usesSupabase;
+
+  bool get _usesRemoteApi =>
+      !_usesSupabase && (_baseUrl != null || AppConfig.usesRemoteApi);
+
+  bool get hasRemoteBackend => _usesSupabase || _usesRemoteApi;
+
+  Uri get _apiBaseUrl => _baseUrl ?? Uri.parse(AppConfig.apiBaseUrl);
+
+  Uri _endpoint(String path) {
+    final base = _apiBaseUrl.toString().replaceFirst(RegExp(r'/+$'), '');
+    return Uri.parse('$base/$path');
+  }
+
+  Future<List<Product>> fetchProducts(String token) async {
+    if (_usesSupabase) {
+      try {
+        final rows = await Supabase.instance.client
+            .from('products')
+            .select()
+            .order('name');
+        return (rows as List<dynamic>)
+            .whereType<Map>()
+            .map((raw) => _fromRemote(Map<String, dynamic>.from(raw)))
+            .toList();
+      } catch (e) {
+        throw StateError('Supabase inventory request failed: $e');
+      }
+    }
+    if (!_usesRemoteApi) return const [];
+    final decoded = await _request('GET', 'products', token: token);
+    final rows = decoded is List
+        ? decoded
+        : (decoded is Map ? decoded['products'] : null);
+    if (rows is! List) {
+      throw StateError('Inventory API returned invalid product data.');
+    }
+    return rows
+        .whereType<Map>()
+        .map(
+          (raw) => _fromRemote(
+            raw.map((key, value) => MapEntry(key.toString(), value)),
+          ),
+        )
+        .toList();
+  }
+
+  Future<Product> create(Product draft, {required String token}) async {
+    if (_usesSupabase) {
+      final row = await Supabase.instance.client
+          .from('products')
+          .insert(await _toSupabase(draft))
+          .select()
+          .single();
+      return _fromRemote(Map<String, dynamic>.from(row));
+    }
+    if (!_usesRemoteApi) return draft;
+    final decoded = await _request(
+      'POST',
+      'products',
+      token: token,
+      body: draft.toApiMap(),
+    );
+    return _productFromResponse(decoded, fallback: draft);
+  }
+
+  Future<Product> update(Product draft, {required String token}) async {
+    if (draft.id == null) {
+      throw StateError('Cannot update a product without an ID.');
+    }
+    if (_usesSupabase) {
+      final row = await Supabase.instance.client
+          .from('products')
+          .update(await _toSupabase(draft))
+          .eq('id', draft.id!)
+          .select()
+          .single();
+      return _fromRemote(Map<String, dynamic>.from(row));
+    }
+    if (!_usesRemoteApi) return draft;
+    final decoded = await _request(
+      'PUT',
+      'products/${draft.id}',
+      token: token,
+      body: draft.toApiMap(),
+    );
+    return _productFromResponse(decoded, fallback: draft);
+  }
+
+  Future<void> delete(int id, {required String token}) async {
+    if (_usesSupabase) {
+      await Supabase.instance.client.from('products').delete().eq('id', id);
+      return;
+    }
+    if (_usesRemoteApi) {
+      await _request('DELETE', 'products/$id', token: token);
+    }
+  }
+
+  Future<Object?> _request(
+    String method,
+    String path, {
+    required String token,
+    Map<String, Object?>? body,
+  }) async {
+    if (token.trim().isEmpty) {
+      throw StateError('Your session token is missing. Please sign in again.');
+    }
+    final request = http.Request(method, _endpoint(path))
+      ..headers.addAll({
+        'Accept': 'application/json',
+        'Authorization': 'Bearer $token',
+      });
+    if (body != null) {
+      request.headers['Content-Type'] = 'application/json';
+      request.body = jsonEncode(body);
+    }
+    final streamed = await _client
+        .send(request)
+        .timeout(const Duration(seconds: 20));
+    final response = await http.Response.fromStream(streamed);
+    Object? decoded;
+    if (response.body.trim().isNotEmpty) {
+      try {
+        decoded = jsonDecode(response.body);
+      } on FormatException {
+        if (response.statusCode >= 200 && response.statusCode < 300) {
+          throw StateError('Inventory API returned invalid JSON data.');
+        }
+      }
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      final message = decoded is Map && decoded['error'] != null
+          ? decoded['error'].toString()
+          : 'Inventory API returned HTTP ${response.statusCode}.';
+      throw StateError(message);
+    }
+    return decoded;
+  }
+
+  Product _productFromResponse(Object? decoded, {required Product fallback}) {
+    final row = decoded is Map && decoded['product'] is Map
+        ? decoded['product']
+        : decoded;
+    if (row is! Map) return fallback;
+    return _fromRemote(
+      row.map((key, value) => MapEntry(key.toString(), value)),
+    );
+  }
+
+  Future<Map<String, Object>> _toSupabase(Product product) async => {
+    'name': product.name,
+    'category': product.category,
+    'sku': product.sku,
+    'quantity': product.quantity,
+    'min_stock': product.minStock,
+    'expiry_date': product.expiryDate.toIso8601String().substring(0, 10),
+    'image_url': await _uploadImage(product.imagePath),
+    'notes': product.notes,
+  };
+
+  Future<String> _uploadImage(String path) async {
+    if (path.isEmpty ||
+        path.startsWith('http://') ||
+        path.startsWith('https://')) {
+      return path;
+    }
+    final file = File(path);
+    if (!await file.exists()) {
+      return '';
+    }
+    final userId = Supabase.instance.client.auth.currentUser?.id;
+    if (userId == null) {
+      throw StateError('You must sign in before uploading a product image.');
+    }
+    final extension = path.contains('.')
+        ? path.split('.').last.toLowerCase()
+        : 'jpg';
+    final objectPath =
+        '$userId/${DateTime.now().microsecondsSinceEpoch}.$extension';
+    await Supabase.instance.client.storage
+        .from('product-images')
+        .upload(
+          objectPath,
+          file,
+          fileOptions: const FileOptions(upsert: false),
+        );
+    return Supabase.instance.client.storage
+        .from('product-images')
+        .getPublicUrl(objectPath);
+  }
+
+  Product _fromRemote(Map<String, dynamic> item) {
+    final expiry = DateTime.tryParse(
+      (item['expiryDate'] ?? item['expiry_date'] ?? '').toString(),
+    );
+    if (expiry == null) {
+      throw StateError(
+        'A product returned by the API has no valid expiry date.',
+      );
+    }
+    return Product(
+      id: _intValue(item['id']),
+      name: item['name']?.toString() ?? '',
+      category: item['category']?.toString() ?? 'Others',
+      sku: item['sku']?.toString() ?? '',
+      quantity: _intValue(item['quantity']) ?? 0,
+      minStock: _intValue(item['minStock'] ?? item['min_stock']) ?? 0,
+      expiryDate: expiry,
+      imagePath:
+          (item['imagePath'] ?? item['image_url'] ?? item['image_path'])
+              ?.toString() ??
+          '',
+      notes: item['notes']?.toString() ?? '',
+    );
+  }
+
+  int? _intValue(Object? value) => switch (value) {
+    int value => value,
+    num value => value.toInt(),
+    String value => int.tryParse(value),
+    _ => null,
+  };
+}

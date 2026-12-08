@@ -12,7 +12,8 @@ class NearbyPlacesService {
   static const radiusMeters = 5000;
 
   Future<List<NearbyPlace>> find(double latitude, double longitude) async {
-    final query = '''
+    final query =
+        '''
 [out:json][timeout:25];
 (
   nwr["shop"~"^(supermarket|convenience|wholesale|greengrocer)\$"](around:$radiusMeters,$latitude,$longitude);
@@ -27,14 +28,17 @@ out center tags;
       'https://overpass.kumi.systems/api/interpreter',
     ]) {
       try {
-        final candidate = await _client.post(
-          Uri.parse(endpoint),
-          headers: {
-            'Accept': 'application/json',
-            'User-Agent': 'SmartStockStudentApp/1.0 (educational demonstration)',
-          },
-          body: {'data': query},
-        ).timeout(const Duration(seconds: 23));
+        final candidate = await _client
+            .post(
+              Uri.parse(endpoint),
+              headers: {
+                'Accept': 'application/json',
+                'User-Agent':
+                    'SmartStockStudentApp/1.0 (educational demonstration)',
+              },
+              body: {'data': query},
+            )
+            .timeout(const Duration(seconds: 23));
         if (candidate.statusCode == 200) {
           response = candidate;
           break;
@@ -45,7 +49,9 @@ out center tags;
       }
     }
     if (response == null) {
-      throw StateError('Map places service unavailable ($lastError). Try again shortly.');
+      throw StateError(
+        'Map places service unavailable ($lastError). Try again shortly.',
+      );
     }
     final decoded = jsonDecode(response.body) as Map<String, dynamic>;
     final elements = (decoded['elements'] as List<dynamic>? ?? []);
@@ -62,21 +68,30 @@ out center tags;
       if (latValue is! num || lonValue is! num) continue;
       final lat = latValue.toDouble();
       final lon = lonValue.toDouble();
-      final distance = Geolocator.distanceBetween(latitude, longitude, lat, lon);
+      final distance = Geolocator.distanceBetween(
+        latitude,
+        longitude,
+        lat,
+        lon,
+      );
       if (distance > radiusMeters) continue;
       final id = '${raw['type']}/${raw['id']}';
       if (!dedup.add(id)) continue;
-      final addressParts = [tags['addr:street'], tags['addr:city']]
-          .whereType<String>().where((value) => value.trim().isNotEmpty);
-      places.add(NearbyPlace(
-        id: id,
-        name: name,
-        type: _typeLabel(tags['shop'] as String? ?? ''),
-        latitude: lat,
-        longitude: lon,
-        distanceMeters: distance,
-        address: addressParts.join(', '),
-      ));
+      final addressParts = [
+        tags['addr:street'],
+        tags['addr:city'],
+      ].whereType<String>().where((value) => value.trim().isNotEmpty);
+      places.add(
+        NearbyPlace(
+          id: id,
+          name: name,
+          type: _typeLabel(tags['shop'] as String? ?? ''),
+          latitude: lat,
+          longitude: lon,
+          distanceMeters: distance,
+          address: addressParts.join(', '),
+        ),
+      );
     }
     places.sort((a, b) => a.distanceMeters.compareTo(b.distanceMeters));
     return places.take(40).toList();
@@ -84,11 +99,16 @@ out center tags;
 
   String _typeLabel(String type) {
     switch (type) {
-      case 'supermarket': return 'Supermarket';
-      case 'convenience': return 'Convenience store';
-      case 'wholesale': return 'Wholesale';
-      case 'greengrocer': return 'Greengrocer';
-      default: return 'Store';
+      case 'supermarket':
+        return 'Supermarket';
+      case 'convenience':
+        return 'Convenience store';
+      case 'wholesale':
+        return 'Wholesale';
+      case 'greengrocer':
+        return 'Greengrocer';
+      default:
+        return 'Store';
     }
   }
 
