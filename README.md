@@ -79,6 +79,15 @@ Product API records accept `id`, `name`, `category`, `sku`, `quantity`, `minStoc
 
 Without both `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`, the app intentionally stays in the local coursework-demo mode.
 
+### GitHub deployment connection
+
+The repository includes a `Deploy Supabase migrations` GitHub Actions workflow. The non-sensitive `SUPABASE_PROJECT_REF` repository variable is already configured. In **GitHub → Settings → Secrets and variables → Actions**, add these two repository secrets before deploying database migrations:
+
+- `SUPABASE_ACCESS_TOKEN` — a personal access token created in the Supabase dashboard.
+- `SUPABASE_DB_PASSWORD` — the database password for the linked Supabase project.
+
+The workflow then runs `supabase db push` whenever a file in `supabase/migrations/` changes. It skips safely until both secrets are available. Keep the project URL and publishable key supplied to Flutter through `--dart-define`; never commit a service-role key or database password.
+
 ## Disclosure
 
 - Location is requested only after tapping the GPS action. When searching, your latitude/longitude is sent over HTTPS to the **third-party public Overpass API** to find nearby mapped stores. Tapping Directions opens Google Maps/browser with destination coordinates.
