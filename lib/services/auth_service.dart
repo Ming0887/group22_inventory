@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -16,6 +17,7 @@ class AuthException implements Exception {
 /// A real backend is selected with API_BASE_URL; the fallback is deliberately
 /// an offline coursework demo so the application remains runnable on a phone.
 class AuthService {
+  static const _authRequestTimeout = Duration(seconds: 20);
   static const _tokenKey = 'smartstock.access_token';
   static const _emailKey = 'smartstock.user_email';
   static const _nameKey = 'smartstock.user_name';
@@ -94,10 +96,11 @@ class AuthService {
               : 'Sign-in failed (${response.statusCode}).',
         );
       }
-      if (decoded is! Map)
+      if (decoded is! Map) {
         throw const AuthException(
           'Invalid response from authentication server.',
         );
+      }
       final token = (decoded['token'] ?? decoded['accessToken'])?.toString();
       final rawUser = decoded['user'];
       final user = rawUser is Map ? rawUser : decoded;
@@ -160,10 +163,9 @@ class AuthService {
 
   Future<AuthSession> _loginSupabase(String email, String password) async {
     try {
-      final response = await Supabase.instance.client.auth.signInWithPassword(
-        email: email.trim(),
-        password: password,
-      );
+      final response = await Supabase.instance.client.auth
+          .signInWithPassword(email: email.trim(), password: password)
+          .timeout(_authRequestTimeout);
       final session = response.session;
       final user = response.user;
       if (session == null || user?.email == null) {
@@ -176,6 +178,10 @@ class AuthService {
       );
     } on AuthException {
       rethrow;
+    } on TimeoutException {
+      throw const AuthException(
+        'Sign-in timed out. Check your connection and Supabase URL, then try again.',
+      );
     } catch (e) {
       throw AuthException(_safeAuthMessage(e));
     }
@@ -187,15 +193,18 @@ class AuthService {
     String password,
   ) async {
     try {
-      final response = await Supabase.instance.client.auth.signUp(
-        email: email.trim(),
-        password: password,
-        data: {'name': name.trim()},
-      );
+      final response = await Supabase.instance.client.auth
+          .signUp(
+            email: email.trim(),
+            password: password,
+            data: {'name': name.trim()},
+          )
+          .timeout(_authRequestTimeout);
       final session = response.session;
       final user = response.user;
-      if (user == null)
+      if (user == null) {
         throw const AuthException('Account creation did not return a user.');
+      }
       if (session == null) {
         throw const AuthException(
           'Account created. Confirm the verification email, then sign in.',
@@ -205,6 +214,10 @@ class AuthService {
         token: session.accessToken,
         email: user.email ?? email.trim(),
         name: _supabaseName(user),
+      );
+    } on TimeoutException {
+      throw const AuthException(
+        'Account creation timed out. Check your connection and Supabase URL, then try again.',
       );
     } catch (e) {
       if (e is AuthException) rethrow;
