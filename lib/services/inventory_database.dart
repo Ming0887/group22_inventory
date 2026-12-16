@@ -54,7 +54,8 @@ class InventoryDatabase {
   Database? _database;
 
   /// 1 = products only (shipped). 2 = products + pending_ops offline queue.
-  static const int _schemaVersion = 2;
+  /// 3 = seeded sample rows removed so the inventory holds real records only.
+  static const int _schemaVersion = 3;
 
   InventoryDatabase({this.ownerKey = 'anonymous'});
 
@@ -85,88 +86,50 @@ class InventoryDatabase {
             notes TEXT NOT NULL DEFAULT ''
           )
         ''');
-        // Only seed ONCE, on brand-new database creation.
-        final now = DateTime.now();
-        final samples = <Product>[
-          Product(
-            name: 'Fresh Milk',
-            category: 'Dairy',
-            quantity: 10,
-            minStock: 5,
-            expiryDate: now.add(const Duration(days: 2)),
-            sku: 'DR-001',
-          ),
-          Product(
-            name: 'Bread',
-            category: 'Food',
-            quantity: 5,
-            minStock: 10,
-            expiryDate: now.add(const Duration(days: 1)),
-            sku: 'FD-002',
-          ),
-          Product(
-            name: 'Orange Juice',
-            category: 'Drinks',
-            quantity: 24,
-            minStock: 5,
-            expiryDate: now.add(const Duration(days: 11)),
-            sku: 'DR-003',
-          ),
-          Product(
-            name: 'Eggs',
-            category: 'Food',
-            quantity: 30,
-            minStock: 10,
-            expiryDate: now.add(const Duration(days: 8)),
-            sku: 'FD-004',
-          ),
-          Product(
-            name: 'Cheese',
-            category: 'Dairy',
-            quantity: 3,
-            minStock: 5,
-            expiryDate: now.add(const Duration(days: 15)),
-            sku: 'DY-005',
-          ),
-          Product(
-            name: 'Mineral Water',
-            category: 'Drinks',
-            quantity: 50,
-            minStock: 10,
-            expiryDate: now.add(const Duration(days: 90)),
-            sku: 'DR-006',
-          ),
-          Product(
-            name: 'Biscuits',
-            category: 'Food',
-            quantity: 20,
-            minStock: 5,
-            expiryDate: now.subtract(const Duration(days: 2)),
-            sku: 'FD-007',
-          ),
-          Product(
-            name: 'Chocolate',
-            category: 'Others',
-            quantity: 15,
-            minStock: 5,
-            expiryDate: now.add(const Duration(days: 30)),
-            sku: 'OT-008',
-          ),
-        ];
-        for (final sample in samples) {
-          await db.insert('products', sample.toMap());
-        }
+        // A brand-new install starts with an empty inventory. Sample rows used
+        // to be seeded here, which duplicated records the user entered by hand
+        // (for example a seeded "Cheese" next to a real "Cheese"). Every row in
+        // `products` now comes from the user or from Supabase.
         await _createPendingOpsTable(db);
       },
-      // Version 2 only adds the offline write queue; the `products` table and
-      // its seed data are left untouched so an upgrade never loses an inventory.
+      // Version 2 only adds the offline write queue; the `products` table is
+      // left untouched so an upgrade never loses an inventory. Version 3 wipes
+      // the sample rows an older build had seeded, matched on name + SKU so a
+      // product the user added themselves is never touched.
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
           await _createPendingOpsTable(db);
         }
+        if (oldVersion < 3) {
+          await _deleteSeededRows(db);
+        }
       },
     );
     return _database!;
+  }
+
+  /// Name + SKU pairs written by the seeding code that no longer ships. Only an
+  /// exact pair match is deleted, so a genuine user record with the same name
+  /// but a different (or empty) SKU survives.
+  static const List<List<String>> _seededSamples = [
+    ['Fresh Milk', 'DR-001'],
+    ['Bread', 'FD-002'],
+    ['Orange Juice', 'DR-003'],
+    ['Eggs', 'FD-004'],
+    ['Cheese', 'DY-005'],
+    ['Mineral Water', 'DR-006'],
+    ['Biscuits', 'FD-007'],
+    ['Chocolate', 'OT-008'],
+  ];
+
+  static Future<void> _deleteSeededRows(Database db) async {
+    for (final sample in _seededSamples) {
+      await db.delete(
+        'products',
+        where: 'name = ? AND sku = ?',
+        whereArgs: [sample[0], sample[1]],
+      );
+    }
   }
 
   /// Queued writes stay in SQLite until the matching backend call succeeds, so
