@@ -58,11 +58,24 @@ class _NearbyStoresScreenState extends State<NearbyStoresScreen> {
       });
     } catch (e) {
       if (!mounted) return;
-      final message = e.toString().replaceFirst('Bad state: ', '');
-      setState(() => _error = message);
+      setState(() => _error = _errorText(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// Turns a failure into one short, user-facing sentence. Raw payload text and
+  /// parser messages are logged instead of being shown on screen.
+  String _errorText(Object error) {
+    if (error is NearbyPlacesException) {
+      debugPrint('Nearby places failed: ${error.detail ?? 'no detail'}');
+      return error.message;
+    }
+    if (error is FormatException) {
+      debugPrint('Nearby places returned unreadable data: $error');
+      return 'The live store service sent an unreadable reply. Tap Try again.';
+    }
+    return error.toString().replaceFirst('Bad state: ', '');
   }
 
   Future<void> _refreshLocation() async {
