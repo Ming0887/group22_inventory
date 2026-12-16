@@ -1,0 +1,24 @@
+# ---------------------------------------------------------------------------
+# Release signing template for SmartStock.
+#
+# HOW TO USE
+#   1. Copy this file to `android/key.properties` (same folder as this file).
+#   2. Generate your own upload keystore with keytool (see docs/RELEASE_SIGNING.md).
+#   3. Fill in the four fields below with your real values.
+#   4. Run: flutter build appbundle --release
+#      Without `android/key.properties` (or with any field left blank) the
+#      release build falls back to the debug signing config.
+#
+# DO NOT COMMIT `key.properties` OR ANY .jks / .keystore FILE.
+#   `key.properties`, `*.jks` and `*.keystore` are already listed in the
+#   repository root `.gitignore`; keep them out of Git and out of any zip /
+#   submission artifact.
+#
+# `storeFile` may be an absolute path (e.g. C:/Users/you/keys/upload-keystore.jks)
+# or a path relative to the `android/` directory (e.g. app/upload-keystore.jks).
+# ---------------------------------------------------------------------------
+
+storePassword=
+keyPassword=
+keyAlias=
+storeFile=

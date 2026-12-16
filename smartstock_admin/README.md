@@ -1,48 +1,64 @@
 # SmartStock — Web Admin Frontend
 
-Standalone HTML/CSS/JavaScript frontend for the SmartStock coursework. No Flutter, Python, Node, database or server is required to run demo mode. All records are fictional. This is not a secure authentication system. Do not enter real credentials or private data.
+Standalone HTML/CSS/JavaScript frontend for the SmartStock coursework. **Live mode is now the default**: the console talks to the FastAPI admin backend in `../server`. Demo mode is kept as an offline fallback that runs entirely in the browser with fictional records and no server. Demo mode is not a secure authentication system; never enter real credentials or private data there.
 
 ## Run on Windows
-1. Extract the ZIP to `C:\src\smartstock_admin_frontend` (ensure `index.html` is directly inside that folder).
-2. Double-click `index.html` to open in Chrome or Edge. Keep the files together. Alternatively use VS Code's Live Server extension: open the folder, right-click `index.html`, Open with Live Server. Using a local HTTP preview gives more predictable browser storage than `file://`.
-3. Sign in using `admin@smartstock.test` / `AdminDemo2026!`.
-4. Explore Overview, Inventory, Users, Stock alerts and Reports. Demo login is simulated; user creation does not create working login accounts. Changes are saved in browser localStorage when permitted, otherwise demo records are in memory. Reset demo records restores seed data. Sign out clears the local session.
+1. Start the backend: `cd ..\server` then `.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000` (see `server/README.md` for `.env` and Supabase settings).
+2. Serve this folder over HTTP (VS Code Live Server, or `python -m http.server 5500` inside `smartstock_admin`) and open `index.html`. Keep all files together.
+3. Sign in with a **real Supabase account whose `profiles.role` is `admin`**. Credentials are verified by the backend; the browser stores only the returned access token in `sessionStorage`.
+4. Explore Overview, Inventory, Users, Stock alerts and Reports. Every list and mutation is served by the backend: `GET /api/products`, `GET /api/users`, `GET /api/dashboard`, `GET /api/facilities`, `POST /api/products`, `PATCH /api/products/{id}`, `DELETE /api/products/{id}`, `PATCH /api/users/{id}`. Sign out revokes the session on the server and clears the local token.
+
+### Switching between live and demo
+Edit `config.js` (this is the only switch):
+
+```js
+// live (default)
+window.SMARTSTOCK_CONFIG = { mode: 'live', apiBase: 'http://127.0.0.1:8000' };
+// demo fallback (no backend, mock-api.js + localStorage)
+window.SMARTSTOCK_CONFIG = { mode: 'demo', apiBase: '/api' };
+```
+
+`apiBase` may be given with or without a trailing `/api`; `app.js` adds `/api` when it is missing. Demo mode keeps the original behaviour and demo credentials (`admin@smartstock.test` / `AdminDemo2026!`).
 
 ## File responsibilities
 - index.html: semantic shell, login, navigation, modal form.
 - style.css: shared color variables, cards, tables, responsive layout breakpoints (800px and 420px).
-- app.js: state, rendering, validation, search, filters, charts, dialogs, CSV export and request wrapper.
-- mock-api.js: simulated request/response interface and fictional records; not a backend or secure database.
-- config.js: demo/live mode and API base URL.
-- test-demo.js: optional Node test for mock logic (`node test-demo.js`).
+- app.js: state, live/demo request wrapper, live→demo field mapping, rendering, search, filters, charts, dialogs, CSV export.
+- mock-api.js: demo-mode simulated request/response interface and fictional records; never used in live mode.
+- config.js: live/demo mode and API base URL.
+- test-demo.js: optional Node test for the demo mock logic (`node test-demo.js`).
 
-## Handover to backend teammate
-The existing mobile app is not changed; no data synchronizes until integration. The request wrapper in app.js calls mockRequest in demo mode or fetch in live mode. Your teammate must agree on the API contract, real authentication, authorization, validation, persistence, HTTPS, and deployment. For live mode, change config.js to `window.SMARTSTOCK_CONFIG = {mode:'live', apiBase:'/api'};` and serve the frontend from the same origin as the API, or use the actual HTTPS API base and configure CORS on the server. The live adapter expects JSON responses (including for deletes/logout) and a bearer token. Adapt the wrapper if using cookies or a different contract. The browser session token approach is for initial integration; review token security before production. Never deploy demo mode as real admin authentication.
+## Backend contract (live mode)
 
-| Method | Path | Expected data |
+| Method | Path | Request / response |
 |---|---|---|
-| POST | /login | request email/password; response {token,user} |
-| GET | /me | user object |
-| POST | /logout | JSON acknowledgement |
-| GET | /products | array of product objects |
-| POST | /products | product fields below |
-| PUT | /products/{id} | product fields below |
-| DELETE | /products/{id} | JSON acknowledgement |
-| GET | /users | array of public users |
-| POST | /users | name,email,password (live only) |
-| PATCH | /users/{id} | {active:boolean} |
-| GET | /dashboard | {users,products,units,lowStock,expired,statuses,categories} |
+| POST | /api/login | `{email, password}` → `{access_token, token_type, expires_in, role, user}` |
+| GET | /api/me | current admin profile |
+| POST | /api/logout | JSON acknowledgement |
+| GET | /api/products?limit=200 | `{items, total, limit, offset}` |
+| POST | /api/products | product fields; `user_id` defaults to the caller; optional `client_ref` is idempotent |
+| PATCH | /api/products/{id} | partial product fields (`client_ref` ignored) |
+| DELETE | /api/products/{id} | JSON acknowledgement |
+| GET | /api/users?limit=200 | `{items, total, limit, offset}` |
+| PATCH | /api/users/{id} | `{role}` or `{display_name}` |
+| GET | /api/dashboard | `{total_products, expiring_soon, expired, total_users, generated_at}` |
+| GET | /api/facilities | `{items, total}` |
 
-Product object: {id:number, owner_id:number, owner:string, name:string, category:string, quantity:number, minStock:number, expiryDate:'YYYY-MM-DD', status:'In Stock'|'Low Stock'|'Expiring Soon'|'Expired'}. Mutations send owner_id,name,category,quantity,minStock,expiryDate. Public user: {id:number,name:string,email:string,role:'admin'|'user',active:boolean}. Statuses and categories map labels to counts and units respectively. Errors should return JSON {error:'message'} and appropriate HTTP status. Backend must enforce admin-only access and avoid exposing password hashes. If using a different API, update app.js to map fields. Demo status prioritizes expiry over low stock; alerts still include low quantities.
+Field mapping performed in `app.js`: `profiles.display_name` is used as the user name (`full_name` kept as a legacy alias), products use `user_id`, `min_stock`, `expiry_date`, `image_url`. Product status is not stored by the backend, so it is derived client-side from `expiry_date`, `quantity` and `min_stock` using the same precedence as demo mode (expiry first, then stock level). Dashboard cards, status bars and category bars are recomputed from the loaded product list, so the HTML structure and CSS classes are unchanged in both modes.
+
+Errors: the backend returns `{"detail": "message"}`. `401` on `/api/login` is shown as an incorrect email/password message; `403` is shown as "This account does not have administrator privileges"; any `401` on another call clears the session and returns to the login view.
+
+Live-mode limits (documented on purpose): account creation stays in Supabase Auth, so the "+ Create user" button is disabled and the console can only change a profile role; the user table has no `active` column, so suspension is a demo-only feature and live rows show `Active`. Never deploy demo mode as real admin authentication.
 
 ## Coursework demo checklist
-- Correct/incorrect demo login, logout, every navigation link.
-- Create/edit/delete a fictional product; check dashboard changes and search/status filter.
-- Create a fictional user, suspend/reactivate it, and show empty search results.
+- Correct/incorrect login (live: wrong password → error, non-admin → privilege error; demo: demo credentials), logout, every navigation link.
+- Create/edit/delete a product; check dashboard changes and search/status filter.
+- Demo only: create a user, suspend/reactivate it, and show empty search results.
 - View stock alerts and download CSV in Reports.
-- Refresh the page and check browser persistence, then reset sample data.
+- Refresh the page and check that the session token survives (sessionStorage) and that demo data persists in localStorage; reset sample data in demo mode.
 - Use Chrome DevTools (Ctrl+Shift+I, Ctrl+Shift+M) to test 1440px, 768px and 390px; check keyboard tab navigation and form labels.
-- Explain mock mode versus real API; show frontend source and capture actual screenshots for report.
+- Capture screenshots for the report and explain the live/demo switch.
 
 ## Verification and limitations
-JavaScript syntax checks and mock logic test passed. Browser execution could not be verified here because the browser blocked both file URLs and localhost. Test the UI locally before submission. No live API, real authentication, mobile sync, or production deployment is included. The exact lecturer-specific admin page rubric was not supplied.
+`node --check app.js`, `node --check config.js` and `node test-demo.js` pass, and the backend smoke tests (24 tests) pass with fake PostgREST clients. A full live browser run requires Supabase credentials and a real admin account, so end-to-end clicks against a real database still need to be verified manually. Production deployment, HTTPS and token hardening are out of scope for the coursework.
+
