@@ -46,3 +46,19 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Environment & secrets (Supabase keys, signing material)
+.env
+.env.*
+**.env
+# Example files hold placeholders only and must ship with the repo.
+!.env.example
+!**/.env.example
+*.jks
+*.keystore
+key.properties
+
+# Python backend (local virtualenv and test caches)
+server/.venv/
+**/__pycache__/
+**/.pytest_cache/
