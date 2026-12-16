@@ -1,4 +1,4 @@
-"""Products CRUD on top of PostgREST.
+﻿"""Products CRUD on top of PostgREST.
 
 Column names are taken verbatim from ``supabase/schema.sql``:
 id, user_id, name, category, sku, quantity, min_stock, expiry_date,
@@ -19,6 +19,7 @@ from ..schemas import (
     ProductList,
     ProductUpdate,
 )
+from ..errors import to_http_error
 from ..supabase_client import SupabaseClient, SupabaseError
 
 router = APIRouter(
@@ -65,7 +66,7 @@ async def list_products(
         rows = await db.select("products", query_filters)
         total = await db.count("products", filters)
     except SupabaseError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from None
+        raise to_http_error(exc) from None
 
     return ProductList(
         items=[Product(**row) for row in rows],
@@ -108,7 +109,15 @@ async def create_product(
     try:
         rows = await db.insert("products", data)
     except SupabaseError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from None
+        # Two replays racing each other: the loser hits the unique index
+        # ``(user_id, client_ref)``. Return the row that won instead of an
+        # error so the offline queue stays idempotent.
+        if client_ref and (exc.constraint or "").lower() == "products_user_client_ref_idx":
+            existing = await _find_by_client_ref(db, data["user_id"], client_ref)
+            if existing is not None:
+                response.status_code = status.HTTP_200_OK
+                return Product(**existing)
+        raise to_http_error(exc) from None
     if not rows:
         raise HTTPException(status_code=502, detail="Supabase did not return the created row")
     return Product(**rows[0])
@@ -138,7 +147,7 @@ async def update_product(
     try:
         rows = await db.update("products", [("id", f"eq.{product_id}")], data)
     except SupabaseError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from None
+        raise to_http_error(exc) from None
     if not rows:
         raise HTTPException(status_code=404, detail="Product not found")
     return Product(**rows[0])
@@ -152,7 +161,7 @@ async def delete_product(
     try:
         rows = await db.delete("products", [("id", f"eq.{product_id}")])
     except SupabaseError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from None
+        raise to_http_error(exc) from None
     if not rows:
         raise HTTPException(status_code=404, detail="Product not found")
     return MessageResponse(detail=f"Product {product_id} deleted")
@@ -165,7 +174,7 @@ async def _fetch_one(db: SupabaseClient, product_id: int) -> dict[str, Any]:
             [("select", PRODUCT_COLUMNS), ("id", f"eq.{product_id}"), ("limit", "1")],
         )
     except SupabaseError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from None
+        raise to_http_error(exc) from None
     if not rows:
         raise HTTPException(status_code=404, detail="Product not found")
     return rows[0]
@@ -192,5 +201,5 @@ async def _find_by_client_ref(
             ],
         )
     except SupabaseError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from None
+        raise to_http_error(exc) from None
     return rows[0] if rows else None

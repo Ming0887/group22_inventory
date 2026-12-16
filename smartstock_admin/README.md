@@ -40,15 +40,17 @@ window.SMARTSTOCK_CONFIG = { mode: 'demo', apiBase: '/api' };
 | PATCH | /api/products/{id} | partial product fields (`client_ref` ignored) |
 | DELETE | /api/products/{id} | JSON acknowledgement |
 | GET | /api/users?limit=200 | `{items, total, limit, offset}` |
-| PATCH | /api/users/{id} | `{role}` or `{display_name}` |
+| POST | /api/users | `{email, password, display_name, role}` → created profile |
+| PATCH | /api/users/{id} | `{role}`, `{display_name}` and/or `{active}` (suspending revokes that account's tokens) |
 | GET | /api/dashboard | `{total_products, expiring_soon, expired, total_users, generated_at}` |
-| GET | /api/facilities | `{items, total}` |
+| GET / POST | /api/facilities | `{items, total}` / `{name, address, latitude, longitude}` |
+| PATCH / DELETE | /api/facilities/{id} | partial facility fields / JSON acknowledgement |
 
 Field mapping performed in `app.js`: `profiles.display_name` is used as the user name (`full_name` kept as a legacy alias), products use `user_id`, `min_stock`, `expiry_date`, `image_url`. Product status is not stored by the backend, so it is derived client-side from `expiry_date`, `quantity` and `min_stock` using the same precedence as demo mode (expiry first, then stock level). Dashboard cards, status bars and category bars are recomputed from the loaded product list, so the HTML structure and CSS classes are unchanged in both modes.
 
 Errors: the backend returns `{"detail": "message"}`. `401` on `/api/login` is shown as an incorrect email/password message; `403` is shown as "This account does not have administrator privileges"; any `401` on another call clears the session and returns to the login view.
 
-Live-mode limits (documented on purpose): account creation stays in Supabase Auth, so the "+ Create user" button is disabled and the console can only change a profile role; the user table has no `active` column, so suspension is a demo-only feature and live rows show `Active`. Never deploy demo mode as real admin authentication.
+Live-mode notes: accounts are created through `POST /api/users` (the "+ Create user" dialog now posts email + initial password), and `profiles.active` drives the Suspend/Activate button — suspending bumps the server-side token version so the suspended account is logged out on its next request. Products use a fixed `Food / Dairy / Drinks / Others` category select, matching the database check constraint. Facilities is a full CRUD page shared with the mobile app. Lists request the first 200 rows; when the backend reports a larger `total`, the banner states how many are shown. Never deploy demo mode as real admin authentication.
 
 ## Coursework demo checklist
 - Correct/incorrect login (live: wrong password → error, non-admin → privilege error; demo: demo credentials), logout, every navigation link.

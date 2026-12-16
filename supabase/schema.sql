@@ -5,6 +5,14 @@
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   display_name text not null default '',
+  -- role/email/active/token_version are also added by
+  -- migrations/20261215000001_admin_role.sql and
+  -- migrations/20261216000002_profiles_hardening.sql so an already deployed
+  -- database can be upgraded in place.
+  role text not null default 'user' check (role in ('user', 'admin')),
+  email text,
+  active boolean not null default true check (active in (true, false)),
+  token_version integer not null default 0 check (token_version >= 0),
   created_at timestamptz not null default now()
 );
 
@@ -14,8 +22,14 @@ language plpgsql
 security definer set search_path = ''
 as $$
 begin
-  insert into public.profiles (id, display_name)
-  values (new.id, coalesce(new.raw_user_meta_data ->> 'name', 'Store Manager'));
+  insert into public.profiles (id, display_name, email)
+  values (
+    new.id,
+    coalesce(new.raw_user_meta_data ->> 'name', 'Store Manager'),
+    new.email
+  )
+  on conflict (id) do update
+    set email = excluded.email;
   return new;
 end;
 $$;
@@ -42,6 +56,23 @@ create table if not exists public.products (
 
 create index if not exists products_owner_name_idx on public.products (user_id, name);
 create index if not exists products_owner_expiry_idx on public.products (user_id, expiry_date);
+
+-- Keep updated_at honest on every edit (added in
+-- migrations/20261216000003_products_updated_at.sql for deployed databases).
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+drop trigger if exists products_set_updated_at on public.products;
+create trigger products_set_updated_at
+  before update on public.products
+  for each row execute function public.set_updated_at();
 
 alter table public.profiles enable row level security;
 alter table public.products enable row level security;

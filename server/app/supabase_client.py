@@ -8,20 +8,67 @@ an API response.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Iterable
 
 import httpx
 
 from .config import Settings, get_settings
 
+# Columns read by every profile lookup. ``email``/``active``/``token_version``
+# are added by ``supabase/migrations/00xx_profiles_hardening.sql``.
+PROFILE_COLUMNS = "id,email,display_name,role,active,token_version,created_at"
+
+# One shared connection pool for the whole process: creating an AsyncClient per
+# request added a TLS handshake to every PostgREST call.
+_shared_client: httpx.AsyncClient | None = None
+
+
+def get_http_client(settings: Settings | None = None) -> httpx.AsyncClient:
+    """Return the process-wide ``httpx.AsyncClient`` (created on first use)."""
+    global _shared_client
+    if _shared_client is None or _shared_client.is_closed:
+        cfg = settings or get_settings()
+        _shared_client = httpx.AsyncClient(
+            timeout=cfg.upstream_timeout_seconds,
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+            headers={"User-Agent": "smartstock-admin-api"},
+        )
+    return _shared_client
+
+
+async def close_http_client() -> None:
+    """Close the shared pool (called from the FastAPI lifespan shutdown)."""
+    global _shared_client
+    if _shared_client is not None and not _shared_client.is_closed:
+        await _shared_client.aclose()
+    _shared_client = None
+
 
 class SupabaseError(Exception):
-    """Upstream (Supabase) failure, mapped to ``{detail: str}`` by the API."""
+    """Upstream (Supabase) failure, mapped to ``{detail: str}`` by the API.
 
-    def __init__(self, status_code: int, detail: str) -> None:
+    ``status_code`` is the status this service wants to answer with when no
+    richer mapping applies; ``upstream_status`` / ``code`` / ``constraint``
+    carry the raw PostgREST details so ``app.errors`` can translate them
+    without leaking schema names to the client.
+    """
+
+    def __init__(
+        self,
+        status_code: int,
+        detail: str,
+        *,
+        upstream_status: int | None = None,
+        code: str = "",
+        constraint: str = "",
+    ) -> None:
         super().__init__(detail)
         self.status_code = status_code
         self.detail = detail
+        self.upstream_status = upstream_status
+        self.code = code
+        self.constraint = constraint
 
 
 class AuthError(SupabaseError):
@@ -64,20 +111,26 @@ class SupabaseClient:
         headers: dict[str, str] | None = None,
     ) -> httpx.Response:
         try:
-            async with httpx.AsyncClient(timeout=self.settings.upstream_timeout_seconds) as client:
-                response = await client.request(
-                    method,
-                    url,
-                    params=params,
-                    json=json,
-                    headers=headers or self._service_headers(),
-                )
+            response = await get_http_client(self.settings).request(
+                method,
+                url,
+                params=params,
+                json=json,
+                headers=headers or self._service_headers(),
+            )
         except httpx.HTTPError as exc:
             raise SupabaseError(502, f"Supabase request failed: {exc}") from exc
         if response.status_code >= 400:
+            body = _error_body(response)
+            message = _error_snippet(response)
             raise SupabaseError(
                 502,
-                f"Supabase returned {response.status_code}: {_error_snippet(response)}",
+                f"Supabase returned {response.status_code}: {message}",
+                upstream_status=response.status_code,
+                code=str(body.get("code") or ""),
+                constraint=_constraint_name(" ".join(
+                    str(body.get(key) or "") for key in ("message", "details", "hint")
+                )),
             )
         return response
 
@@ -94,21 +147,24 @@ class SupabaseClient:
         key = self.settings.supabase_service_role_key
         headers = {"apikey": key, "Content-Type": "application/json"}
         try:
-            async with httpx.AsyncClient(timeout=self.settings.upstream_timeout_seconds) as client:
-                response = await client.post(
-                    self.settings.password_token_url,
-                    json={"email": email, "password": password},
-                    headers=headers,
-                )
+            client = get_http_client(self.settings)
+            response = await client.post(
+                self.settings.password_token_url,
+                json={"email": email, "password": password},
+                headers=headers,
+            )
         except httpx.HTTPError as exc:
             raise SupabaseError(502, f"Supabase auth request failed: {exc}") from exc
 
         if response.status_code in (400, 401, 403, 422):
             raise AuthError(401, "Invalid email or password")
         if response.status_code >= 400:
+            body = _error_body(response)
             raise SupabaseError(
                 502,
                 f"Supabase auth returned {response.status_code}: {_error_snippet(response)}",
+                upstream_status=response.status_code,
+                code=str(body.get("code") or ""),
             )
         payload = response.json()
         user = payload.get("user") or {}
@@ -170,9 +226,80 @@ class SupabaseClient:
     async def get_profile(self, user_id: str) -> dict[str, Any] | None:
         rows = await self.select(
             "profiles",
-            [("select", "id,display_name,role,created_at"), ("id", f"eq.{user_id}"), ("limit", "1")],
+            [
+                ("select", PROFILE_COLUMNS),
+                ("id", f"eq.{user_id}"),
+                ("limit", "1"),
+            ],
         )
         return rows[0] if rows else None
+
+    async def bump_token_version(self, user_id: str, current: int = 0) -> int:
+        """Invalidate every token already issued to ``user_id``.
+
+        ``get_current_admin`` compares the ``tv`` claim with the stored value,
+        so a single increment logs the account out everywhere.
+        """
+        rows = await self.update(
+            "profiles",
+            [("id", f"eq.{user_id}")],
+            {"token_version": int(current) + 1},
+        )
+        return int(rows[0].get("token_version", current + 1)) if rows else current + 1
+
+    # ------------------------------------------------------------------
+    # Auth Admin REST (used by ``python -m app.seed``)
+    # ------------------------------------------------------------------
+    async def create_auth_user(
+        self, email: str, password: str, display_name: str = ""
+    ) -> dict[str, Any]:
+        """Create a pre-confirmed ``auth.users`` row via the service_role key."""
+        if not self.settings.base_url:
+            raise SupabaseError(500, "SUPABASE_URL is not configured")
+        payload: dict[str, Any] = {
+            "email": email,
+            "password": password,
+            "email_confirm": True,
+        }
+        if display_name:
+            payload["user_metadata"] = {"name": display_name}
+        try:
+            response = await get_http_client(self.settings).post(
+                f"{self.settings.base_url}/auth/v1/admin/users",
+                json=payload,
+                headers=self._service_headers(),
+            )
+        except httpx.HTTPError as exc:
+            raise SupabaseError(502, f"Supabase auth request failed: {exc}") from exc
+        if response.status_code >= 400:
+            body = _error_body(response)
+            message = _error_snippet(response)
+            if response.status_code in (400, 409, 422) and "already" in message.lower():
+                # GoTrue refuses duplicate emails; report it as a conflict
+                # rather than as an upstream failure.
+                raise SupabaseError(
+                    409,
+                    message,
+                    upstream_status=response.status_code,
+                    code="EMAIL_TAKEN",
+                )
+            raise SupabaseError(
+                502,
+                f"Supabase admin create user failed {response.status_code}: {message}",
+                upstream_status=response.status_code,
+                code=str(body.get("code") or ""),
+            )
+        body = response.json()
+        user = body.get("user") or body
+        if not user.get("id"):
+            raise SupabaseError(502, "Supabase did not return the created user id")
+        return user
+
+    async def promote_to_admin(self, user_id: str) -> dict[str, Any]:
+        rows = await self.update(
+            "profiles", [("id", f"eq.{user_id}")], {"role": "admin"}
+        )
+        return rows[0] if rows else {}
 
 
 # ---------------------------------------------------------------------------
@@ -199,6 +326,25 @@ def _parse_content_range(value: str | None) -> int:
         return 0
 
 
+def _error_body(response: httpx.Response) -> dict[str, Any]:
+    """Return the JSON error body (PostgREST/GoTrue) or an empty dict."""
+    try:
+        body = response.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+# Postgres quotes the failing constraint: ``violates check constraint "..."``
+# / ``violates foreign key constraint "..."``.
+_CONSTRAINT_RE = re.compile(r'constraint\s+"([^"]+)"', re.IGNORECASE)
+
+
+def _constraint_name(message: str) -> str:
+    match = _CONSTRAINT_RE.search(message or "")
+    return match.group(1) if match else ""
+
+
 def _error_snippet(response: httpx.Response) -> str:
     try:
         body = response.json()
@@ -215,4 +361,12 @@ def iter_pairs(pairs: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
     return [(str(k), str(v)) for k, v in pairs]
 
 
-__all__ = ["AuthError", "SupabaseClient", "SupabaseError", "iter_pairs"]
+__all__ = [
+    "AuthError",
+    "PROFILE_COLUMNS",
+    "SupabaseClient",
+    "SupabaseError",
+    "close_http_client",
+    "get_http_client",
+    "iter_pairs",
+]

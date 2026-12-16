@@ -21,12 +21,13 @@ FastAPI backend for the SmartStock web admin console.
 | Concern | Where it happens |
 | --- | --- |
 | Password verification | Supabase Auth REST: `POST {SUPABASE_URL}/auth/v1/token?grant_type=password`. This service never stores or hashes passwords. |
-| Admin authorisation | `profiles.role` must be `admin` (read via PostgREST). Non-admin logins get **403**. |
-| Session token | This service signs its own **HS256** JWT (`sub` = user uuid, `role` = `admin`, `iat`/`exp`). Protected endpoints require `Authorization: Bearer <token>`; invalid/expired → **401**. |
+| Admin authorisation | Login requires `profiles.role = admin`. **Every protected request re-reads the profile** (`role`, `active`, `token_version`), so a demoted, suspended or deleted account loses access immediately instead of keeping its privileges until the JWT expires. |
+| Session token | This service signs its own **HS256** JWT (`sub` = user uuid, `role` = `admin`, `tv` = profile `token_version`, `iat`/`exp`). Protected endpoints require `Authorization: Bearer <token>`; invalid/expired/unknown account → **401**; not an admin or `active = false` → **403**. |
+| Revocation | `POST /api/logout` and suspending an account (`PATCH /api/users/{id}` with `active=false`) increment `profiles.token_version`, which invalidates every token already issued to that account. |
 | Data access | All reads/writes go through Supabase **PostgREST** (`/rest/v1/...`) with the **service_role** key. |
 | `SUPABASE_SERVICE_ROLE_KEY` | Server-side only. It bypasses RLS, so it is read from the environment, never returned in responses, and must never be shipped to the Flutter app or the browser bundle. |
 | CORS | `ALLOWED_ORIGINS` (comma separated). All methods and headers are allowed; `*` disables credentialed requests automatically. |
-| Errors | Every error response uses the envelope `{"detail": "<string>"}`. |
+| Errors | Every error response uses the envelope `{"detail": "<string>"}`. Upstream PostgREST/GoTrue failures are mapped: unique/foreign-key conflicts → **409**, check-constraint/validation violations → **422**, permission denied → **403**, duplicate e-mail on user creation → **409**, anything else → **502**. Raw Postgres messages (table and constraint names) are logged, never returned to the client. |
 
 ## Setup
 
@@ -74,19 +75,24 @@ Supabase client, so no real project, credentials or database is required.
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
 | GET | `/health` | – | Liveness probe (`status` / `service` / `version`) |
-| POST | `/api/login` | – | Email + password → Supabase Auth, role check, then admin JWT |
-| POST | `/api/refresh` | Bearer | Re-check role and issue a fresh token |
-| POST | `/api/logout` | Bearer | Uniform logout hook (tokens are stateless) |
-| GET | `/api/me` | Bearer | Current admin profile |
+| GET | `/health/deep` | – | Real Supabase round-trip probe (`supabase`, `profiles`, `detail`); degrades to `status=degraded` instead of failing |
+| POST | `/api/login` | – | Email + password → Supabase Auth, role + `active` check, then admin JWT |
+| POST | `/api/refresh` | Bearer | Re-reads the profile and issues a fresh token |
+| POST | `/api/logout` | Bearer | Bumps `token_version`, revoking every token issued to the account |
+| GET | `/api/me` | Bearer | Current admin profile (`email`, `active`, `last_login_at` included) |
 | GET | `/api/dashboard` | Bearer | `total_products`, `expiring_soon`, `expired`, `total_users` |
 | GET | `/api/products` | Bearer | List, with `limit` / `offset` / `search` / `category` / `user_id` |
 | POST | `/api/products` | Bearer | Create (`user_id` defaults to the caller); optional `client_ref` makes the call idempotent |
 | GET | `/api/products/{id}` | Bearer | Detail |
 | PATCH | `/api/products/{id}` | Bearer | Partial update (`client_ref` is ignored) |
 | DELETE | `/api/products/{id}` | Bearer | Delete |
-| GET | `/api/users` | Bearer | List `profiles`, with `limit` / `offset` / `search` / `role` |
-| PATCH | `/api/users/{id}` | Bearer | Update `role` and/or `display_name` (`full_name` accepted as alias) |
-| GET | `/api/facilities` | Bearer | Read-only facility list |
+| GET | `/api/users` | Bearer | List `profiles` (`id`, `email`, `display_name`, `role`, `active`, `created_at`) with `limit` / `offset` / `search` / `role` |
+| POST | `/api/users` | Bearer | Create a Supabase Auth account + profile (`email`, `password`, `display_name`, `role`) |
+| PATCH | `/api/users/{id}` | Bearer | Update `role`, `display_name` and/or `active` (`full_name` accepted as alias); `active=false` revokes that account's tokens; refuses to disable/demote the caller |
+| GET | `/api/facilities` | Bearer | List facilities |
+| POST | `/api/facilities` | Bearer | Create (`name`, `address`, `latitude`, `longitude`) |
+| PATCH | `/api/facilities/{id}` | Bearer | Partial update (at least one field required) |
+| DELETE | `/api/facilities/{id}` | Bearer | Delete |
 
 `expiring_soon` counts products with `expiry_date` between today and today + 7
 days (inclusive); `expired` counts `expiry_date < today`.
@@ -170,14 +176,38 @@ curl -X PATCH http://127.0.0.1:8000/api/users/<user-uuid> \
 curl http://127.0.0.1:8000/api/facilities -H "Authorization: Bearer $TOKEN"
 ```
 
+## Database migrations
+
+Applied in order from `supabase/migrations/`, all idempotent:
+
+| File | What it adds |
+| --- | --- |
+| `20261216000002_profiles_hardening.sql` | `profiles.email`, `active`, `token_version`, `handle_new_user()` keep-in-sync trigger, admin update policy, service_role grants |
+| `20261216000003_products_updated_at.sql` | `set_updated_at()` + `products_set_updated_at` BEFORE UPDATE trigger, so editing a product refreshes `updated_at` |
+
+`POST /api/login`, `PATCH /api/users/{id}` and every protected endpoint read
+those three `profiles` columns, so the backend **requires** the first migration
+before it can serve requests. `supabase/schema.sql` already contains the same
+definitions for a fresh install.
+
+## Seeding the first administrator
+
+`POST /api/users` itself needs an admin token, so the very first account is
+created with the service_role key instead:
+
+```bash
+cd server
+python seed_admin.py     # prints the generated password once, writes nothing to disk
+```
+
 ## Notes / caveats
 
-- `POST /api/logout` cannot revoke a stateless JWT. Rotating `JWT_SECRET` or
-  relying on the short `JWT_EXPIRE_MINUTES` window is the practical control.
-  If immediate revocation is required, store a token deny-list (out of scope).
-- `PATCH /api/users/{id}` refuses to demote the caller (`400`) to avoid an
-  accidental admin lock-out; it does not guard against demoting the last admin
-  of the system.
+- Tokens are stateless but carry `tv` (the profile's `token_version`). Logout and
+  account suspension bump it, so revocation is immediate for that account; there
+  is no per-token deny-list.
+- `PATCH /api/users/{id}` refuses to demote or suspend the caller (`400`) to
+  avoid an accidental admin lock-out; it does not guard against demoting the
+  last admin of the system.
 - The dashboard counters use PostgREST `count=exact`, so they reflect totals
   regardless of pagination.
 *（内容由AI生成，仅供参考）*

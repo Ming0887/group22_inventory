@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -20,8 +20,11 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__
 from .config import Settings, get_settings
+from .deps import get_db
+from .errors import to_http_error
 from .routers import auth, dashboard, facilities, products, users
-from .schemas import HealthResponse, MessageResponse
+from .schemas import DeepHealthResponse, HealthResponse, MessageResponse
+from .supabase_client import SupabaseClient, SupabaseError, close_http_client
 
 logger = logging.getLogger("smartstock.admin")
 
@@ -38,7 +41,11 @@ async def lifespan(app: FastAPI):
         )
     if settings.jwt_secret in ("", "change-me-in-production"):
         logger.warning("JWT_SECRET uses the insecure default value; set it in .env.")
-    yield
+    try:
+        yield
+    finally:
+        # Release the shared httpx pool so reloads do not leak sockets.
+        await close_http_client()
 
 
 def _validation_detail(exc: RequestValidationError) -> str:
@@ -105,6 +112,35 @@ def create_app() -> FastAPI:
     @application.get("/", response_model=MessageResponse, tags=["meta"], include_in_schema=False)
     async def root() -> MessageResponse:
         return MessageResponse(detail=f"{SERVICE_NAME} v{__version__} - see /docs")
+
+    @application.get(
+        "/health/deep",
+        response_model=DeepHealthResponse,
+        tags=["meta"],
+        summary="Liveness plus a real Supabase round trip",
+    )
+    async def deep_health(db: SupabaseClient = Depends(get_db)) -> DeepHealthResponse:
+        """Used by the demo checklist: proves the service_role key works."""
+        try:
+            profiles = await db.count("profiles")
+        except SupabaseError as exc:
+            mapped = to_http_error(exc)
+            return DeepHealthResponse(
+                status="degraded",
+                service=SERVICE_NAME,
+                version=__version__,
+                supabase=False,
+                profiles=0,
+                detail=str(mapped.detail),
+            )
+        return DeepHealthResponse(
+            status="ok",
+            service=SERVICE_NAME,
+            version=__version__,
+            supabase=True,
+            profiles=profiles,
+            detail="",
+        )
 
     application.include_router(auth.router)
     application.include_router(dashboard.router)

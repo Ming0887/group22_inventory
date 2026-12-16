@@ -1,4 +1,4 @@
-"""``GET /api/dashboard`` - aggregate counters for the web admin."""
+﻿"""``GET /api/dashboard`` - aggregate counters for the web admin."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from ..config import Settings, get_settings
 from ..deps import get_current_admin, get_db
 from ..schemas import DashboardStats
+from ..errors import to_http_error
 from ..supabase_client import SupabaseClient, SupabaseError
 
 router = APIRouter(
@@ -40,7 +41,7 @@ async def dashboard(
         )
         total_users = await db.count("profiles")
     except SupabaseError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from None
+        raise to_http_error(exc) from None
 
     return DashboardStats(
         total_products=total_products,
