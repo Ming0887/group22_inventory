@@ -34,13 +34,16 @@ class NearbyPlacesException implements Exception {
 /// Many OSM entries are ordinary shops; we do NOT assert they are wholesalers.
 /// Public Overpass can be slow or rate limited; production needs a contract.
 class NearbyPlacesService {
-  final http.Client _client = http.Client();
+  final http.Client _client;
   final bool? _useFacilitiesOverride;
   static const radiusMeters = 5000;
   static const _maxPlaces = 40;
 
-  NearbyPlacesService({bool? useFacilitiesTable})
-    : _useFacilitiesOverride = useFacilitiesTable;
+  /// [client] is injectable so tests can simulate an outage page without a
+  /// real network call.
+  NearbyPlacesService({bool? useFacilitiesTable, http.Client? client})
+    : _useFacilitiesOverride = useFacilitiesTable,
+      _client = client ?? http.Client();
 
   /// Only meaningful when Supabase is configured; a caller (or test) can force
   /// either source explicitly.
