@@ -102,7 +102,7 @@ class InventoryProductCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final status = productStatus(product);
+    final status = product.status;
     final color = statusColor(status);
     return Card(
       margin: const EdgeInsets.only(bottom: 10),

@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import '../models/product.dart';
 import 'app_colors.dart';
 
 int daysUntilExpiry(DateTime date) {
@@ -7,14 +6,6 @@ int daysUntilExpiry(DateTime date) {
   final today = DateTime(now.year, now.month, now.day);
   final expiry = DateTime(date.year, date.month, date.day);
   return expiry.difference(today).inDays;
-}
-
-String productStatus(Product product) {
-  final days = daysUntilExpiry(product.expiryDate);
-  if (days < 0) return 'Expired';
-  if (days <= 7) return 'Expiring Soon';
-  if (product.quantity <= product.minStock) return 'Low Stock';
-  return 'In Stock';
 }
 
 Color statusColor(String status) {

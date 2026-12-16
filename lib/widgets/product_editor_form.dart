@@ -89,14 +89,33 @@ class _ProductEditorFormState extends State<ProductEditorForm> {
     });
   }
 
+  static const Set<String> _allowedImageExtensions = {
+    'jpg',
+    'jpeg',
+    'png',
+    'webp',
+  };
+
   Future<void> _pickImage(ImageSource source) async {
     try {
       final image = await _picker.pickImage(
         source: source,
         maxWidth: 1600,
+        maxHeight: 1600,
         imageQuality: 82,
       );
       if (!mounted || image == null) return;
+      // The picker can hand back HEIC or other formats that neither the image
+      // widget nor the upload path handles, so reject them before saving.
+      final extension = image.path.split('.').last.toLowerCase();
+      if (!_allowedImageExtensions.contains(extension)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Only JPG, PNG or WebP images are supported'),
+          ),
+        );
+        return;
+      }
       final bytes = await File(image.path).length();
       if (bytes > 10 * 1024 * 1024) {
         if (mounted)

@@ -1,7 +1,33 @@
 
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+// ---------------------------------------------------------------------------
+// Optional release signing configuration.
+//
+// `android/key.properties` is NOT committed to version control (see
+// .gitignore). Copy `android/key.properties.example` to `android/key.properties`
+// and fill in the four fields to sign release builds with your own keystore.
+//
+// If the file is missing or any field is blank, `hasReleaseSigning` stays false
+// and release builds keep using the debug signing config, so that
+// `flutter build apk/appbundle --release` still works out of the box (e.g. in
+// CI without signing secrets). Never publish an artifact signed with the debug
+// key to Google Play.
+// ---------------------------------------------------------------------------
+val keystorePropertiesFile = rootProject.file("key.properties")
+val keystoreProperties = Properties()
+val hasReleaseSigning: Boolean = if (keystorePropertiesFile.exists()) {
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+    listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+        .all { !keystoreProperties.getProperty(it).isNullOrBlank() }
+} else {
+    false
 }
 
 android {
@@ -29,9 +55,28 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        // Only registered when android/key.properties exists and is complete.
+        if (hasReleaseSigning) {
+            create("release") {
+                // Relative paths are resolved against the android/ directory.
+                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            // With key.properties -> real upload key; without it -> debug key
+            // (never ship a debug-signed artifact to Google Play).
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }

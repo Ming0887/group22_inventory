@@ -32,19 +32,42 @@ class _MainNavigationState extends State<MainNavigation> {
   late final InventoryViewModel _inventory;
   int selectedIndex = 0;
   late String userName;
+  bool _signingOut = false;
 
   @override
   void initState() {
     super.initState();
     userName = widget.initialName;
     _inventory = InventoryViewModel(ownerKey: widget.email);
+    _inventory.addListener(_handleSessionExpired);
     _inventory.load(token: widget.token);
   }
 
   @override
   void dispose() {
+    _inventory.removeListener(_handleSessionExpired);
     _inventory.dispose();
     super.dispose();
+  }
+
+  /// A rejected token is not a transient error, so the user is told once and
+  /// sent back to the login screen instead of being left on a dead dashboard.
+  void _handleSessionExpired() {
+    if (!_inventory.sessionExpired || _signingOut) return;
+    _signingOut = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          content: Text('Your session has expired. Please sign in again.'),
+        ),
+      );
+      _inventory.acknowledgeSessionExpired();
+      await widget.onLogout();
+      // Reaching here means the sign-out did not tear this screen down; allow
+      // another attempt rather than swallowing future expiry signals.
+      _signingOut = false;
+    });
   }
 
   Future<void> _addProduct(Product product) async {

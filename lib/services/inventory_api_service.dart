@@ -5,6 +5,19 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../config/app_config.dart';
 import '../models/product.dart';
 
+/// Thrown when the backend rejects the caller's credentials (HTTP 401 or a
+/// Supabase auth failure). The UI layer uses this signal to force a re-login
+/// instead of showing a generic "network failed" message.
+class SessionExpiredException implements Exception {
+  final String message;
+  const SessionExpiredException([
+    this.message = 'Your session has expired. Please sign in again.',
+  ]);
+
+  @override
+  String toString() => message;
+}
+
 /// REST adapter used when API_BASE_URL is supplied. The SQLite database remains
 /// the offline cache and is rendered immediately while a refresh is in flight.
 class InventoryApiService {
@@ -42,6 +55,8 @@ class InventoryApiService {
             .whereType<Map>()
             .map((raw) => _fromRemote(Map<String, dynamic>.from(raw)))
             .toList();
+      } on AuthException catch (e) {
+        throw _sessionExpired(e);
       } catch (e) {
         throw StateError('Supabase inventory request failed: $e');
       }
@@ -64,16 +79,29 @@ class InventoryApiService {
         .toList();
   }
 
-  Future<Product> create(Product draft, {required String token}) async {
+  /// [clientRef] is the queued operation's idempotency key. Supabase stores it
+  /// in `products.client_ref`, whose unique index makes a replayed insert a
+  /// no-op instead of a duplicate product.
+  Future<Product> create(
+    Product draft, {
+    required String token,
+    String? clientRef,
+  }) async {
     if (_usesSupabase) {
-      final row = await Supabase.instance.client
-          .from('products')
-          .insert(await _toSupabase(draft))
-          .select()
-          .single();
-      return _fromRemote(Map<String, dynamic>.from(row));
+      try {
+        final row = await Supabase.instance.client
+            .from('products')
+            .insert(await _toSupabase(draft, clientRef: clientRef))
+            .select()
+            .single();
+        return _fromRemote(Map<String, dynamic>.from(row));
+      } on AuthException catch (e) {
+        throw _sessionExpired(e);
+      }
     }
     if (!_usesRemoteApi) return draft;
+    // The FastAPI schema rejects unknown fields (`extra="forbid"`), so the
+    // idempotency key is only sent to Supabase, whose column exists.
     final decoded = await _request(
       'POST',
       'products',
@@ -88,13 +116,17 @@ class InventoryApiService {
       throw StateError('Cannot update a product without an ID.');
     }
     if (_usesSupabase) {
-      final row = await Supabase.instance.client
-          .from('products')
-          .update(await _toSupabase(draft))
-          .eq('id', draft.id!)
-          .select()
-          .single();
-      return _fromRemote(Map<String, dynamic>.from(row));
+      try {
+        final row = await Supabase.instance.client
+            .from('products')
+            .update(await _toSupabase(draft))
+            .eq('id', draft.id!)
+            .select()
+            .single();
+        return _fromRemote(Map<String, dynamic>.from(row));
+      } on AuthException catch (e) {
+        throw _sessionExpired(e);
+      }
     }
     if (!_usesRemoteApi) return draft;
     final decoded = await _request(
@@ -108,12 +140,25 @@ class InventoryApiService {
 
   Future<void> delete(int id, {required String token}) async {
     if (_usesSupabase) {
-      await Supabase.instance.client.from('products').delete().eq('id', id);
-      return;
+      try {
+        await Supabase.instance.client.from('products').delete().eq('id', id);
+        return;
+      } on AuthException catch (e) {
+        throw _sessionExpired(e);
+      }
     }
     if (_usesRemoteApi) {
       await _request('DELETE', 'products/$id', token: token);
     }
+  }
+
+  SessionExpiredException _sessionExpired(Object error) {
+    final message = error.toString().trim();
+    return SessionExpiredException(
+      message.isEmpty
+          ? 'Your session has expired. Please sign in again.'
+          : message,
+    );
   }
 
   Future<Object?> _request(
@@ -152,6 +197,9 @@ class InventoryApiService {
       final message = decoded is Map && decoded['error'] != null
           ? decoded['error'].toString()
           : 'Inventory API returned HTTP ${response.statusCode}.';
+      if (response.statusCode == 401) {
+        throw SessionExpiredException(message);
+      }
       throw StateError(message);
     }
     return decoded;
@@ -167,7 +215,10 @@ class InventoryApiService {
     );
   }
 
-  Future<Map<String, Object>> _toSupabase(Product product) async => {
+  Future<Map<String, Object>> _toSupabase(
+    Product product, {
+    String? clientRef,
+  }) async => {
     'name': product.name,
     'category': product.category,
     'sku': product.sku,
@@ -176,6 +227,7 @@ class InventoryApiService {
     'expiry_date': product.expiryDate.toIso8601String().substring(0, 10),
     'image_url': await _uploadImage(product.imagePath),
     'notes': product.notes,
+    if (clientRef != null && clientRef.isNotEmpty) 'client_ref': clientRef,
   };
 
   Future<String> _uploadImage(String path) async {
