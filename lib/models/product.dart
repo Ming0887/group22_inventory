@@ -1,5 +1,29 @@
 import '../utils/helpers.dart';
 
+/// Normalised product identity: two names that only differ by surrounding
+/// whitespace or capitalisation count as the same product.
+///
+/// This is the single rule shared by the form validator, the ViewModel guard,
+/// the SQLite unique index and the `products_user_name_unique_idx` index in
+/// Supabase, so every layer agrees on what "the same name" means.
+String productNameKey(String value) => value.trim().toLowerCase();
+
+/// Thrown when a name already belongs to another product. The inventory keeps
+/// one row per product name, so the second insert is refused instead of
+/// silently creating a duplicate.
+class DuplicateProductNameException implements Exception {
+  final String name;
+
+  const DuplicateProductNameException(this.name);
+
+  String get displayName => name.trim();
+
+  @override
+  String toString() => displayName.isEmpty
+      ? 'A product with this name already exists. Edit the existing product instead of adding it again.'
+      : '"$displayName" already exists in your inventory. Edit the existing product instead of adding it again.';
+}
+
 class Product {
   final int? id;
   final String name;
@@ -55,6 +79,9 @@ class Product {
 
   bool get hasRemoteImage =>
       imagePath.startsWith('https://') || imagePath.startsWith('http://');
+
+  /// Normalised name used for the one-row-per-name rule.
+  String get nameKey => productNameKey(name);
 
   Map<String, Object?> toMap() => {
     'name': name,

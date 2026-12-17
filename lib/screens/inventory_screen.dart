@@ -42,7 +42,11 @@ class _InventoryScreenState extends State<InventoryScreen> {
     await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => EditProductScreen(product: p, onSave: widget.onEdit),
+        builder: (_) => EditProductScreen(
+          product: p,
+          onSave: widget.onEdit,
+          existing: widget.products,
+        ),
       ),
     );
   }
@@ -298,6 +302,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
                         child: ProductEditorForm(
                           onSave: widget.onAdd,
                           closeAfterSave: true,
+                          existing: widget.products,
                         ),
                       ),
                     ),

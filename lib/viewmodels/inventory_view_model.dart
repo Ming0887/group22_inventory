@@ -27,6 +27,13 @@ class InventoryViewModel extends ChangeNotifier {
   String? _token;
   final Random _random = Random();
 
+  /// Names that a replayed create could not use because the product already
+  /// existed. Populated by [flushPendingOps] so the UI can explain why a draft
+  /// silently disappeared from the queue.
+  final List<String> rejectedDuplicateNames = [];
+
+  bool get hasRejectedDuplicates => rejectedDuplicateNames.isNotEmpty;
+
   InventoryViewModel({
     String ownerKey = 'anonymous',
     InventoryDatabase? database,
@@ -128,6 +135,10 @@ class InventoryViewModel extends ChangeNotifier {
   }
 
   Future<void> addProduct(Product draft) async {
+    // The inventory keeps one row per name: adding "cheese" while "Cheese"
+    // exists would split the stock across two entries. Refuse before anything
+    // is written so the caller can tell the user to edit the existing product.
+    _ensureNameAvailable(draft.name);
     final saved = draft.copyWith(
       imagePath: await _photos.keep(draft.imagePath),
     );
@@ -155,6 +166,7 @@ class InventoryViewModel extends ChangeNotifier {
 
   Future<void> updateProduct(Product draft) async {
     if (draft.id == null) throw StateError('Missing product ID');
+    _ensureNameAvailable(draft.name, ignoreId: draft.id);
     final old = products.firstWhere((p) => p.id == draft.id);
     final saved = draft.copyWith(
       imagePath: await _photos.keep(draft.imagePath),
@@ -228,6 +240,19 @@ class InventoryViewModel extends ChangeNotifier {
         } on SessionExpiredException {
           _markSessionExpired();
           break;
+        } on DuplicateProductNameException catch (e) {
+          // Another device took this name while the draft was queued, so the
+          // replay can never succeed. Drop the local row and the operation
+          // instead of blocking every later operation behind it, and keep the
+          // name so the UI can tell the user which draft was discarded.
+          final localId = _intFrom(op.payload['localId']);
+          if (localId != null) await _database.delete(localId);
+          await _database.deletePendingOp(op.id);
+          final name = e.displayName;
+          if (name.isNotEmpty && !rejectedDuplicateNames.contains(name)) {
+            rejectedDuplicateNames.add(name);
+          }
+          replayedAny = true;
         } catch (_) {
           await _database.incrementPendingOpRetry(op.id);
           _offline = true;
@@ -287,6 +312,16 @@ class InventoryViewModel extends ChangeNotifier {
     if (cloud.id == null) return;
     if (localId != null && localId != cloud.id) {
       await _database.delete(localId);
+      // The server row wins: any other local row holding the same name is
+      // dropped first, otherwise the storage-level unique index would reject
+      // the insert and leave the queue stuck on this operation.
+      final key = cloud.nameKey;
+      for (final other in await _database.all()) {
+        if (other.id != cloud.id && other.nameKey == key) {
+          final otherId = other.id;
+          if (otherId != null) await _database.delete(otherId);
+        }
+      }
       await _database.insert(cloud);
     } else {
       await _database.update(cloud);
@@ -305,6 +340,16 @@ class InventoryViewModel extends ChangeNotifier {
     _pendingOpsCount = await _database.pendingOpCount();
     notifyListeners();
     await _notifyInventory();
+  }
+
+  /// Shared guard for the one-row-per-name rule. [ignoreId] keeps an edit of
+  /// the product itself from colliding with its own name.
+  void _ensureNameAvailable(String name, {int? ignoreId}) {
+    final key = productNameKey(name);
+    for (final product in products) {
+      if (ignoreId != null && product.id == ignoreId) continue;
+      if (product.nameKey == key) throw DuplicateProductNameException(name);
+    }
   }
 
   Future<PendingOp?> _pendingCreateFor(int? localId) async {

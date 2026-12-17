@@ -55,7 +55,8 @@ class InventoryDatabase {
 
   /// 1 = products only (shipped). 2 = products + pending_ops offline queue.
   /// 3 = seeded sample rows removed so the inventory holds real records only.
-  static const int _schemaVersion = 3;
+  /// 4 = one row per product name, enforced by `products_unique_name_idx`.
+  static const int _schemaVersion = 4;
 
   InventoryDatabase({this.ownerKey = 'anonymous'});
 
@@ -91,17 +92,24 @@ class InventoryDatabase {
         // (for example a seeded "Cheese" next to a real "Cheese"). Every row in
         // `products` now comes from the user or from Supabase.
         await _createPendingOpsTable(db);
+        await _createProductNameIndex(db);
       },
       // Version 2 only adds the offline write queue; the `products` table is
       // left untouched so an upgrade never loses an inventory. Version 3 wipes
       // the sample rows an older build had seeded, matched on name + SKU so a
-      // product the user added themselves is never touched.
+      // product the user added themselves is never touched. Version 4 folds
+      // any remaining same-name rows into the oldest one and then refuses new
+      // duplicates at the storage layer.
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
           await _createPendingOpsTable(db);
         }
         if (oldVersion < 3) {
           await _deleteSeededRows(db);
+        }
+        if (oldVersion < 4) {
+          await _mergeDuplicateNames(db);
+          await _createProductNameIndex(db);
         }
       },
     );
@@ -130,6 +138,65 @@ class InventoryDatabase {
         whereArgs: [sample[0], sample[1]],
       );
     }
+  }
+
+  /// The storage-level half of the one-row-per-name rule. The expression index
+  /// mirrors [productNameKey] (`trim` + `lower`), so "Cheese", " cheese " and
+  /// "CHEESE" collide exactly the way the form and the ViewModel expect.
+  ///
+  /// This is the layer that cannot be bypassed: even a code path that forgets
+  /// to call the ViewModel guard (a future import, a replay from the offline
+  /// queue) fails here instead of writing a second row.
+  static Future<void> _createProductNameIndex(Database db) async {
+    await db.execute('''
+      CREATE UNIQUE INDEX IF NOT EXISTS products_unique_name_idx
+      ON products (lower(trim(name)))
+    ''');
+  }
+
+  /// Version 4 migration step: an inventory that already holds "Cheese" twice
+  /// must be fixed before a unique index can be created. The oldest row (lowest
+  /// id) is kept, the quantities are summed into it - a duplicated entry is
+  /// almost always the same physical stock counted twice - and the extra rows
+  /// are deleted so nothing silently disappears from the total.
+  static Future<void> _mergeDuplicateNames(Database db) async {
+    final rows = await db.query(
+      'products',
+      columns: ['id', 'name', 'quantity'],
+      orderBy: 'id ASC',
+    );
+    final kept = <String, int>{}; // nameKey -> surviving row id
+    final merged = <int, int>{}; // surviving row id -> summed quantity
+    final duplicates = <int>[];
+    for (final row in rows) {
+      final key = productNameKey(row['name'] as String? ?? '');
+      final id = row['id'] as int;
+      final quantity = (row['quantity'] as int?) ?? 0;
+      final survivor = kept[key];
+      if (survivor == null) {
+        kept[key] = id;
+        merged[id] = quantity;
+      } else {
+        merged[survivor] = (merged[survivor] ?? 0) + quantity;
+        duplicates.add(id);
+      }
+    }
+    if (duplicates.isEmpty) return;
+    for (final entry in merged.entries) {
+      final original = rows.firstWhere((row) => row['id'] == entry.key);
+      if ((original['quantity'] as int?) == entry.value) continue;
+      await db.update(
+        'products',
+        {'quantity': entry.value},
+        where: 'id = ?',
+        whereArgs: [entry.key],
+      );
+    }
+    await db.delete(
+      'products',
+      where: 'id IN (${List.filled(duplicates.length, '?').join(',')})',
+      whereArgs: duplicates,
+    );
   }
 
   /// Queued writes stay in SQLite until the matching backend call succeeds, so

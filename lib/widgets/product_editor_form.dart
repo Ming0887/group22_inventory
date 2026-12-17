@@ -14,11 +14,17 @@ class ProductEditorForm extends StatefulWidget {
   final Future<void> Function(Product product) onSave;
   final bool closeAfterSave;
 
+  /// Every product already in the inventory. Used to refuse a name that is
+  /// already taken before the save is attempted, so the user sees the clash
+  /// while the form is still open instead of losing the input to an error.
+  final List<Product> existing;
+
   const ProductEditorForm({
     super.key,
     this.initial,
     required this.onSave,
     this.closeAfterSave = false,
+    this.existing = const [],
   });
 
   @override
@@ -208,6 +214,22 @@ class _ProductEditorFormState extends State<ProductEditorForm> {
   Future<void> _submit() async {
     if (_saving) return;
     if (!_key.currentState!.validate()) return;
+    // One row per name: a clash is reported while the form is still open, so
+    // the user can rename or edit the existing product instead. Editing a
+    // product never clashes with itself.
+    final nameKey = productNameKey(_name.text);
+    final clash = widget.existing.any(
+      (product) =>
+          product.id != widget.initial?.id && product.nameKey == nameKey,
+    );
+    if (clash) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${_name.text.trim()} already exists in your inventory'),
+        ),
+      );
+      return;
+    }
     if (_expiry == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please select an expiration date')),
@@ -243,6 +265,14 @@ class _ProductEditorFormState extends State<ProductEditorForm> {
         Navigator.pop(context);
       } else {
         _reset();
+      }
+    } on DuplicateProductNameException catch (e) {
+      // The ViewModel or the database refused the name; show the rule itself
+      // rather than a generic storage failure.
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(e.toString())));
       }
     } catch (e) {
       if (mounted)

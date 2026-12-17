@@ -45,6 +45,7 @@ class ProfileAwareSupabase:
         active: bool = True,
         token_version: int = 0,
         profile_exists: bool = True,
+        products: list[dict] | None = None,
     ) -> None:
         self.role = role
         self.active = active
@@ -53,6 +54,9 @@ class ProfileAwareSupabase:
         self.created_users: list[dict] = []
         self.updates: list[tuple[str, dict]] = []
         self.deletes: list[str] = []
+        # Stored product rows. Empty by default, so the pre-existing tests keep
+        # seeing an empty `products` table.
+        self.products: list[dict] = list(products or [])
 
     def _profile(self, user_id: str) -> dict:
         return {
@@ -72,7 +76,7 @@ class ProfileAwareSupabase:
         if table == "profiles":
             return [self._profile(OTHER_ID)]
         if table == "products":
-            return []
+            return _filter_products(self.products, params)
         if table == "facilities":
             return [
                 {
@@ -127,6 +131,47 @@ class ProfileAwareSupabase:
 
     async def promote_to_admin(self, user_id: str):
         return self._profile(user_id)
+
+
+def _filter_products(rows: list[dict], params) -> list[dict]:
+    """Apply the PostgREST filters the products router actually sends."""
+    result = list(rows)
+    for key, value in params or []:
+        if key in {"select", "limit", "offset", "order"} or not isinstance(value, str):
+            continue
+        if value.startswith("eq."):
+            wanted = value[3:]
+            result = [row for row in result if str(row.get(key)) == wanted]
+        elif value.startswith("ilike."):
+            needle = value[6:].strip("*").lower()
+            result = [
+                row for row in result if needle in str(row.get(key) or "").lower()
+            ]
+    return result
+
+
+class NameIndexSupabase(ProfileAwareSupabase):
+    """Pre-check sees nothing, but the write collides on the unique index.
+
+    This is the two-requests-at-once case: both pass the application check and
+    the database has the final word.
+    """
+
+    async def select(self, table: str, params=None):
+        if table == "products":
+            return []
+        return await super().select(table, params)
+
+    async def insert(self, table: str, rows):
+        if table == "products":
+            raise SupabaseError(
+                409,
+                'duplicate key value violates unique constraint "products_user_name_unique_idx"',
+                upstream_status=409,
+                code="23505",
+                constraint="products_user_name_unique_idx",
+            )
+        return await super().insert(table, rows)
 
 
 def _client(fake: ProfileAwareSupabase) -> TestClient:
@@ -233,6 +278,77 @@ def test_product_name_is_trimmed(fake: ProfileAwareSupabase) -> None:
         )
     assert response.status_code == 201, response.text
     assert response.json()["name"] == "Milk"
+
+
+# ---------------------------------------------------------------------------
+# One row per product name
+# ---------------------------------------------------------------------------
+def _stored_product(product_id: int, name: str, user_id: str = ADMIN_ID) -> dict:
+    return {"id": product_id, "user_id": user_id, "name": name, "quantity": 1}
+
+
+@pytest.mark.parametrize("attempt", ["Cheese", "cheese", "  CHEESE  "])
+def test_duplicate_product_name_is_rejected(attempt: str) -> None:
+    fake = ProfileAwareSupabase(products=[_stored_product(1, "Cheese")])
+    with _client(fake) as client:
+        response = client.post(
+            "/api/products",
+            headers=_headers(),
+            json={"name": attempt, "category": "Dairy", "expiry_date": "2026-12-20"},
+        )
+    assert response.status_code == 409, response.text
+    assert "already exists" in response.json()["detail"]
+    assert "products_user_name_unique_idx" not in response.text
+
+
+def test_same_name_on_another_user_is_allowed() -> None:
+    fake = ProfileAwareSupabase(products=[_stored_product(1, "Cheese", OTHER_ID)])
+    with _client(fake) as client:
+        response = client.post(
+            "/api/products",
+            headers=_headers(),
+            json={"name": "Cheese", "category": "Dairy", "expiry_date": "2026-12-20"},
+        )
+    assert response.status_code == 201, response.text
+
+
+def test_unique_index_blocks_a_racing_create() -> None:
+    fake = NameIndexSupabase()
+    with _client(fake) as client:
+        response = client.post(
+            "/api/products",
+            headers=_headers(),
+            json={"name": "Cheese", "category": "Dairy", "expiry_date": "2026-12-20"},
+        )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == "A product with this name already exists"
+
+
+def test_rename_onto_a_taken_name_is_rejected() -> None:
+    fake = ProfileAwareSupabase(
+        products=[_stored_product(1, "Cheese"), _stored_product(2, "Butter")]
+    )
+    with _client(fake) as client:
+        response = client.patch(
+            "/api/products/2",
+            headers=_headers(),
+            json={"name": "cheese"},
+        )
+    assert response.status_code == 409, response.text
+    assert "already exists" in response.json()["detail"]
+
+
+def test_rename_keeping_its_own_name_is_allowed() -> None:
+    fake = ProfileAwareSupabase(
+        products=[_stored_product(1, "Cheese"), _stored_product(2, "Butter")]
+    )
+    with _client(fake) as client:
+        response = client.patch(
+            "/api/products/2",
+            headers=_headers(),
+            json={"name": "Butter"},
+        )
+    assert response.status_code == 200, response.text
 
 
 # ---------------------------------------------------------------------------

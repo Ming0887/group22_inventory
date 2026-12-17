@@ -33,6 +33,20 @@ PRODUCT_COLUMNS = (
     "notes,created_at,updated_at"
 )
 
+# The inventory keeps one row per product name, so the mobile app can show a
+# stable list instead of two "Cheese" entries. Case and surrounding whitespace
+# are ignored, matching `productNameKey` in the Flutter model.
+DUPLICATE_NAME_DETAIL = "A product with this name already exists"
+
+# Index names that mean "this name is taken". Both spellings are accepted
+# because the Supabase migration and the SQLite cache use different names.
+_NAME_INDEXES = {"products_user_name_unique_idx", "products_unique_name_idx"}
+
+
+def _name_key(value: str) -> str:
+    """Normalise a product name exactly like the mobile app does."""
+    return value.strip().lower()
+
 
 def _escape(value: str) -> str:
     """Escape a PostgREST ``ilike``/``eq`` pattern (commas and parens)."""
@@ -95,16 +109,26 @@ async def create_product(
     with **200** and nothing is inserted; a brand-new row answers **201**.
     This lets the offline queue in the mobile app replay a draft after a
     timeout without creating duplicates.
+
+    A name the user already owns is refused with **409**: the inventory keeps
+    one row per name, so the caller has to edit the existing product instead.
+    The check is repeated by the unique index ``(user_id, lower(btrim(name)))``
+    for two requests racing each other.
     """
     data: dict[str, Any] = payload.model_dump(mode="json", exclude_none=True)
     client_ref = data.get("client_ref")
     data["user_id"] = payload.user_id or principal.sub
+    data["name"] = str(data.get("name") or "").strip()
 
     if client_ref:
         existing = await _find_by_client_ref(db, data["user_id"], client_ref)
         if existing is not None:
             response.status_code = status.HTTP_200_OK
             return Product(**existing)
+
+    duplicate = await _find_by_name(db, data["user_id"], data["name"])
+    if duplicate is not None:
+        raise HTTPException(status_code=409, detail=DUPLICATE_NAME_DETAIL)
 
     try:
         rows = await db.insert("products", data)
@@ -117,7 +141,7 @@ async def create_product(
             if existing is not None:
                 response.status_code = status.HTTP_200_OK
                 return Product(**existing)
-        raise to_http_error(exc) from None
+        _raise_write_error(exc)
     if not rows:
         raise HTTPException(status_code=502, detail="Supabase did not return the created row")
     return Product(**rows[0])
@@ -144,10 +168,19 @@ async def update_product(
     data.pop("client_ref", None)
     if not data:
         raise HTTPException(status_code=422, detail="at least one field must be provided")
+    if "name" in data:
+        # Renaming onto a name the user already owns is refused exactly like a
+        # duplicate create; the product itself never clashes with its own name.
+        data["name"] = str(data["name"]).strip()
+        current = await _fetch_one(db, product_id)
+        owner = str(current.get("user_id") or payload.user_id or "")
+        duplicate = await _find_by_name(db, owner, data["name"], exclude_id=product_id)
+        if duplicate is not None:
+            raise HTTPException(status_code=409, detail=DUPLICATE_NAME_DETAIL)
     try:
         rows = await db.update("products", [("id", f"eq.{product_id}")], data)
     except SupabaseError as exc:
-        raise to_http_error(exc) from None
+        _raise_write_error(exc)
     if not rows:
         raise HTTPException(status_code=404, detail="Product not found")
     return Product(**rows[0])
@@ -203,3 +236,50 @@ async def _find_by_client_ref(
     except SupabaseError as exc:
         raise to_http_error(exc) from None
     return rows[0] if rows else None
+
+
+async def _find_by_name(
+    db: SupabaseClient, user_id: str, name: str, exclude_id: int | None = None
+) -> dict[str, Any] | None:
+    """Return the row that already owns ``name`` for this user, if any.
+
+    PostgREST cannot express ``lower(btrim(name)) = ...``, so a contains
+    pattern narrows the candidate set and the exact comparison runs here with
+    the same normalisation the app uses. A wider candidate set is harmless:
+    the loop only accepts a true match.
+    """
+    key = _name_key(name)
+    if not key:
+        return None
+    stripped = name.strip().replace("*", "")
+    try:
+        rows = await db.select(
+            "products",
+            [
+                ("select", PRODUCT_COLUMNS),
+                ("user_id", f"eq.{_escape(user_id)}"),
+                ("name", f"ilike.*{_escape(stripped)}*"),
+                ("limit", "50"),
+            ],
+        )
+    except SupabaseError as exc:
+        raise to_http_error(exc) from None
+    for row in rows:
+        if exclude_id is not None and row.get("id") == exclude_id:
+            continue
+        if _name_key(str(row.get("name") or "")) == key:
+            return row
+    return None
+
+
+def _raise_write_error(exc: SupabaseError) -> None:
+    """Translate a rejected write, reporting a duplicate name as **409**.
+
+    A unique-index violation means one of two things: the name is taken by
+    another row, or (on the client-ref index) the caller raced a replay. The
+    second case is handled by the caller, so only the name case is translated
+    here; everything else keeps the generic mapping from ``errors.py``.
+    """
+    if (exc.constraint or "").lower() in _NAME_INDEXES:
+        raise HTTPException(status_code=409, detail=DUPLICATE_NAME_DETAIL) from None
+    raise to_http_error(exc)

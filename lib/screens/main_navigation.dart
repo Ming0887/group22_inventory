@@ -148,7 +148,10 @@ class _MainNavigationState extends State<MainNavigation> {
             onDelete: _inventory.deleteProduct,
             onNearby: () => setState(() => selectedIndex = 3),
           ),
-          AddProductScreen(onAdd: _addProduct),
+          AddProductScreen(
+            onAdd: _addProduct,
+            existing: _inventory.products,
+          ),
           NearbyStoresScreen(lowStockCount: _inventory.lowStockCount),
           ProfileScreen(
             userName: userName,

@@ -57,6 +57,12 @@ create table if not exists public.products (
 create index if not exists products_owner_name_idx on public.products (user_id, name);
 create index if not exists products_owner_expiry_idx on public.products (user_id, expiry_date);
 
+-- One row per product name (added in
+-- 20261217000001_product_name_unique.sql). Case and surrounding whitespace are
+-- ignored, matching `productNameKey` in the Flutter model.
+create unique index if not exists products_user_name_unique_idx
+  on public.products (user_id, lower(btrim(name)));
+
 -- Keep updated_at honest on every edit (added in
 -- migrations/20261216000003_products_updated_at.sql for deployed databases).
 create or replace function public.set_updated_at()

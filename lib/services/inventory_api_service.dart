@@ -97,6 +97,8 @@ class InventoryApiService {
         return _fromRemote(Map<String, dynamic>.from(row));
       } on AuthException catch (e) {
         throw _sessionExpired(e);
+      } on PostgrestException catch (e) {
+        _throwWriteFailure(e, draft);
       }
     }
     if (!_usesRemoteApi) return draft;
@@ -126,6 +128,8 @@ class InventoryApiService {
         return _fromRemote(Map<String, dynamic>.from(row));
       } on AuthException catch (e) {
         throw _sessionExpired(e);
+      } on PostgrestException catch (e) {
+        _throwWriteFailure(e, draft);
       }
     }
     if (!_usesRemoteApi) return draft;
@@ -161,6 +165,28 @@ class InventoryApiService {
     );
   }
 
+  /// A rejected write can mean two very different things: the row is a replay
+  /// of a create that already landed (idempotent, harmless) or the name is
+  /// already taken by another product (a real conflict). Only the second one
+  /// deserves to surface, so the two unique indexes are matched by name.
+  Never _throwWriteFailure(PostgrestException error, Product draft) {
+    if (_isDuplicateNameConflict(error)) {
+      throw DuplicateProductNameException(draft.name);
+    }
+    throw StateError(error.message);
+  }
+
+  bool _isDuplicateNameConflict(PostgrestException error) {
+    if (error.code != '23505') return false;
+    final detail = '${error.message} ${error.details ?? ''}'.toLowerCase();
+    // `products_user_client_ref_idx` is the idempotency index, not a name
+    // conflict, and it is handled by the replay path instead.
+    return detail.contains('products_unique_name_idx') ||
+        detail.contains('products_user_name_unique_idx') ||
+        detail.contains('lower(btrim(name))') ||
+        detail.contains('lower(trim(name))');
+  }
+
   Future<Object?> _request(
     String method,
     String path, {
@@ -194,11 +220,21 @@ class InventoryApiService {
       }
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      final message = decoded is Map && decoded['error'] != null
-          ? decoded['error'].toString()
+      // FastAPI reports the reason in `detail`; older code paths used `error`.
+      final raw = decoded is Map
+          ? (decoded['error'] ?? decoded['detail'])
+          : null;
+      final message = raw != null
+          ? raw.toString()
           : 'Inventory API returned HTTP ${response.statusCode}.';
       if (response.statusCode == 401) {
         throw SessionExpiredException(message);
+      }
+      // 409 with "already exists" is the one-row-per-name rule, reported by
+      // FastAPI as a 409 instead of a schema-level 502.
+      if (response.statusCode == 409 &&
+          message.toLowerCase().contains('already exists')) {
+        throw DuplicateProductNameException('');
       }
       throw StateError(message);
     }

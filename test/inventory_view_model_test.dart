@@ -365,5 +365,94 @@ void main() {
         expect(database.rows.single.name, 'Yoghurt');
       },
     );
+
+    test('addProduct refuses a name that is already in the inventory', () async {
+      final database = _FakeDatabase(
+        initial: [_product(id: 1, name: 'Cheese')],
+      );
+      final api = _FakeApi();
+      final viewModel = InventoryViewModel(
+        database: database,
+        photos: _FakePhotos(),
+        api: api,
+      );
+      await viewModel.load();
+
+      // Case and surrounding whitespace are not a different product.
+      await expectLater(
+        viewModel.addProduct(_product(name: '  cheese ')),
+        throwsA(isA<DuplicateProductNameException>()),
+      );
+
+      expect(database.rows.single.name, 'Cheese');
+      expect(database.insertCalls, 0);
+      expect(api.createCalls, 0);
+      expect(viewModel.pendingOpsCount, 0);
+    });
+
+    test('updateProduct refuses a name another product already owns', () async {
+      final database = _FakeDatabase(
+        initial: [
+          _product(id: 1, name: 'Cheese'),
+          _product(id: 2, name: 'Butter'),
+        ],
+      );
+      final viewModel = InventoryViewModel(
+        database: database,
+        photos: _FakePhotos(),
+        api: _FakeApi(),
+      );
+      await viewModel.load();
+
+      await expectLater(
+        viewModel.updateProduct(_product(id: 2, name: 'CHEESE')),
+        throwsA(isA<DuplicateProductNameException>()),
+      );
+
+      expect(database.rows.map((item) => item.name), ['Cheese', 'Butter']);
+    });
+
+    test('updateProduct may resubmit its own name', () async {
+      final database = _FakeDatabase(
+        initial: [
+          _product(id: 1, name: 'Cheese'),
+          _product(id: 2, name: 'Butter', quantity: 4),
+        ],
+      );
+      final viewModel = InventoryViewModel(
+        database: database,
+        photos: _FakePhotos(),
+        api: _FakeApi(),
+      );
+      await viewModel.load();
+
+      await viewModel.updateProduct(_product(id: 2, name: 'Butter', quantity: 9));
+
+      // The fake backend re-keys the row, so look it up by name.
+      expect(viewModel.products.singleWhere((item) => item.name == 'Butter').quantity, 9);
+    });
+
+    test('a replay refused by the server drops the draft and reports it',
+        () async {
+      final database = _FakeDatabase();
+      final api = _FakeApi()..createError = Exception('network unreachable');
+      final viewModel = InventoryViewModel(
+        database: database,
+        photos: _FakePhotos(),
+        api: api,
+      );
+      await viewModel.addProduct(_product(name: 'Cheese'));
+      expect(viewModel.pendingOpsCount, 1);
+
+      // The other device added "Cheese" in the meantime, so the server answers
+      // 409 on the replay: retrying can never succeed.
+      api.createError = DuplicateProductNameException('Cheese');
+      await viewModel.flushPendingOps();
+
+      expect(viewModel.pendingOpsCount, 0);
+      expect(database.pending, isEmpty);
+      expect(viewModel.products, isEmpty);
+      expect(viewModel.rejectedDuplicateNames, ['Cheese']);
+    });
   });
 }
